@@ -1,0 +1,13 @@
+# Go build output
+*.test
+*.out
+/plugins/sdlc-review/tool/sdlc
+
+# Local review packets
+.review/
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
+*.swp

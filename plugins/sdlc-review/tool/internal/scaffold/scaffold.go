@@ -1,0 +1,379 @@
+// Package scaffold writes the review platform's footprint into a project.
+// Every write is deterministic and idempotent; nothing an owner already
+// wrote is replaced.
+package scaffold
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"sdlc/internal/config"
+	"sdlc/internal/gitx"
+)
+
+const (
+	Marketplace = "sdlc-platform"
+	Plugin      = "sdlc-review"
+	PluginID    = Plugin + "@" + Marketplace
+	ignoreEntry = ".review/"
+)
+
+// Options controls one scaffolding run.
+type Options struct {
+	Repo        string // project directory
+	TemplateDir string // the plugin's templates directory
+	DryRun      bool
+	Scope       string // "project" or "local"
+
+	// Exactly one marketplace source is set.
+	MarketplaceDir  string // absolute path to a local marketplace
+	MarketplaceRepo string // GitHub owner/repo
+	Ref             string // optional pin for MarketplaceRepo
+}
+
+// Action is what happened, or would happen, to one footprint file.
+type Action string
+
+const (
+	Created   Action = "created"
+	Updated   Action = "updated"
+	Unchanged Action = "unchanged"
+	Skipped   Action = "skipped"
+)
+
+// FileReport is one footprint file's outcome.
+type FileReport struct {
+	Path   string `json:"path"`
+	Action Action `json:"action"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// Report is the JSON document "sdlc init" prints.
+type Report struct {
+	Repo     string       `json:"repo"`
+	DryRun   bool         `json:"dryRun"`
+	Scope    string       `json:"scope"`
+	Files    []FileReport `json:"files"`
+	OpenSpec struct {
+		Present bool   `json:"present"`
+		Note    string `json:"note,omitempty"`
+	} `json:"openspec"`
+	// Notes are things the owner still has to do by hand.
+	Notes []string `json:"notes"`
+	// InstallCommands must be run on each machine: enabling a plugin in
+	// settings does not install it.
+	InstallCommands []string `json:"installCommands"`
+}
+
+// Failed reports whether any file was skipped, which only happens when
+// something is wrong with an existing file.
+func (r Report) Failed() bool {
+	for _, f := range r.Files {
+		if f.Action == Skipped {
+			return true
+		}
+	}
+	return false
+}
+
+// Init scaffolds the project. It returns an error, having written nothing,
+// when the directory is not inside a git repository.
+func Init(o Options) (Report, error) {
+	top, err := gitx.TopLevel(o.Repo)
+	if err != nil {
+		return Report{}, fmt.Errorf("%v; nothing was written", err)
+	}
+	o.Repo = top
+	r := Report{Repo: top, DryRun: o.DryRun, Scope: o.Scope, Notes: []string{}}
+
+	r.Files = append(r.Files, o.settings())
+	cfgReport, cfgNotes := o.config()
+	r.Files = append(r.Files, cfgReport)
+	r.Notes = append(r.Notes, cfgNotes...)
+	r.Files = append(r.Files, o.copyTemplate("REVIEW.md", "REVIEW.md"))
+	r.Files = append(r.Files, o.gitignore())
+
+	if st, err := os.Stat(filepath.Join(top, "openspec")); err == nil && st.IsDir() {
+		r.OpenSpec.Present = true
+	} else {
+		r.OpenSpec.Note = "This project has no openspec/ directory. Run `openspec init` if you want review packets to check changes against specs; it was not created for you."
+		r.Notes = append(r.Notes, r.OpenSpec.Note)
+	}
+
+	source := o.MarketplaceDir
+	if o.MarketplaceRepo != "" {
+		source = o.MarketplaceRepo
+		if o.Ref != "" {
+			source += "#" + o.Ref
+		}
+	}
+	r.InstallCommands = []string{
+		fmt.Sprintf("claude plugin marketplace add %s --scope %s", shellQuote(source), o.Scope),
+		fmt.Sprintf("claude plugin install %s --scope %s", PluginID, o.Scope),
+	}
+	return r, nil
+}
+
+func shellQuote(s string) string {
+	if !strings.ContainsAny(s, " \t'\"$&;()<>|*?[]{}~`\\") {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func (o Options) write(rel string, data []byte) error {
+	if o.DryRun {
+		return nil
+	}
+	full := filepath.Join(o.Repo, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(full, data, 0o644)
+}
+
+// read returns a project file's contents; exists is false when it is absent.
+func (o Options) read(rel string) (data []byte, exists bool, err error) {
+	data, err = os.ReadFile(filepath.Join(o.Repo, filepath.FromSlash(rel)))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	return data, err == nil, err
+}
+
+func skipped(rel string, err error) FileReport {
+	return FileReport{Path: rel, Action: Skipped, Reason: err.Error()}
+}
+
+// settings adds the marketplace and plugin enablement entries to the
+// settings file for the chosen scope, leaving everything else as it was.
+func (o Options) settings() FileReport {
+	rel := ".claude/settings.json"
+	if o.Scope == "local" {
+		rel = ".claude/settings.local.json"
+	}
+	data, exists, err := o.read(rel)
+	if err != nil {
+		return skipped(rel, err)
+	}
+	root := newObject()
+	if exists && len(bytes.TrimSpace(data)) > 0 {
+		if root, err = parseObject(data); err != nil {
+			return skipped(rel, fmt.Errorf("not valid JSON, left untouched: %v", err))
+		}
+	}
+
+	var source map[string]string
+	if o.MarketplaceDir != "" {
+		source = map[string]string{"source": "directory", "path": o.MarketplaceDir}
+	} else {
+		source = map[string]string{"source": "github", "repo": o.MarketplaceRepo}
+		if o.Ref != "" {
+			source["ref"] = o.Ref
+		}
+	}
+	markets, err := root.child("extraKnownMarketplaces")
+	if err != nil {
+		return skipped(rel, fmt.Errorf("left untouched: %v", err))
+	}
+	plugins, err := root.child("enabledPlugins")
+	if err != nil {
+		return skipped(rel, fmt.Errorf("left untouched: %v", err))
+	}
+	// Keep any other fields the owner set on the marketplace entry.
+	entry, err := markets.child(Marketplace)
+	if err != nil {
+		entry = newObject()
+	}
+	c1, _ := entry.set("source", orderedSource(source))
+	c2, _ := markets.set(Marketplace, entry)
+	c3, _ := plugins.set(PluginID, true)
+	if exists && !c1 && !c2 && !c3 {
+		return FileReport{Path: rel, Action: Unchanged}
+	}
+	root.set("extraKnownMarketplaces", markets)
+	root.set("enabledPlugins", plugins)
+	out, err := root.indent()
+	if err != nil {
+		return skipped(rel, err)
+	}
+	if err := o.write(rel, out); err != nil {
+		return skipped(rel, err)
+	}
+	if exists {
+		return FileReport{Path: rel, Action: Updated, Reason: "added the " + Marketplace + " marketplace and enabled " + PluginID}
+	}
+	return FileReport{Path: rel, Action: Created}
+}
+
+// orderedSource renders a marketplace source with "source" first.
+func orderedSource(m map[string]string) *object {
+	o := newObject()
+	for _, k := range []string{"source", "repo", "path", "ref"} {
+		if v, ok := m[k]; ok {
+			o.set(k, v)
+		}
+	}
+	return o
+}
+
+// config writes .sdlc/config.json from the template, filling in check
+// commands and test patterns inferred from the project.
+func (o Options) config() (FileReport, []string) {
+	rel := config.RelPath
+	if _, exists, err := o.read(rel); err != nil {
+		return skipped(rel, err), nil
+	} else if exists {
+		return FileReport{Path: rel, Action: Unchanged, Reason: "already present; never overwritten"}, nil
+	}
+	tmpl, err := os.ReadFile(filepath.Join(o.TemplateDir, "config.json"))
+	if err != nil {
+		return skipped(rel, fmt.Errorf("template: %v", err)), nil
+	}
+	cfg, err := config.Parse(tmpl)
+	if err != nil {
+		return skipped(rel, fmt.Errorf("template: %v", err)), nil
+	}
+	var notes []string
+	cfg.Checks, cfg.TestPatterns = o.infer()
+	if cfg.TestPatterns == nil {
+		cfg.TestPatterns = []string{}
+	}
+	var missing []string
+	for name, cmd := range map[string]string{"build": cfg.Checks.Build, "test": cfg.Checks.Test, "lint": cfg.Checks.Lint} {
+		if cmd == "" {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		sortStrings(missing)
+		notes = append(notes, fmt.Sprintf("No %s command was detected. Fill in checks in %s.", strings.Join(missing, ", "), rel))
+	}
+	if len(cfg.TestPatterns) == 0 {
+		notes = append(notes, fmt.Sprintf("No test-file convention was detected. Fill in testPatterns in %s.", rel))
+	}
+	notes = append(notes, fmt.Sprintf("Review protectedPaths in %s: it starts with secrets and CI workflow patterns only.", rel))
+
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(cfg); err != nil {
+		return skipped(rel, err), nil
+	}
+	if err := o.write(rel, buf.Bytes()); err != nil {
+		return skipped(rel, err), nil
+	}
+	return FileReport{Path: rel, Action: Created}, notes
+}
+
+func sortStrings(s []string) {
+	for i := 1; i < len(s); i++ {
+		for j := i; j > 0 && s[j] < s[j-1]; j-- {
+			s[j], s[j-1] = s[j-1], s[j]
+		}
+	}
+}
+
+var makeTarget = regexp.MustCompile(`(?m)^(build|test|lint)\s*:([^=]|$)`)
+
+// infer detects check commands and test patterns from project conventions:
+// Makefile targets first, then Go modules, then package.json scripts.
+func (o Options) infer() (config.Checks, []string) {
+	var c config.Checks
+	var patterns []string
+	set := func(dst *string, v string) {
+		if *dst == "" {
+			*dst = v
+		}
+	}
+	if data, ok, _ := o.read("Makefile"); ok {
+		for _, m := range makeTarget.FindAllSubmatch(data, -1) {
+			switch string(m[1]) {
+			case "build":
+				set(&c.Build, "make build")
+			case "test":
+				set(&c.Test, "make test")
+			case "lint":
+				set(&c.Lint, "make lint")
+			}
+		}
+	}
+	if _, ok, _ := o.read("go.mod"); ok {
+		set(&c.Build, "go build ./...")
+		set(&c.Test, "go test ./...")
+		patterns = append(patterns, "**/*_test.go")
+	}
+	if data, ok, _ := o.read("package.json"); ok {
+		var pkg struct {
+			Scripts map[string]string `json:"scripts"`
+		}
+		if json.Unmarshal(data, &pkg) == nil {
+			for _, s := range []struct {
+				name string
+				dst  *string
+			}{{"build", &c.Build}, {"test", &c.Test}, {"lint", &c.Lint}} {
+				if _, ok := pkg.Scripts[s.name]; ok {
+					set(s.dst, "npm run "+s.name)
+				}
+			}
+		}
+		patterns = append(patterns, "**/*.test.*", "**/*.spec.*", "**/__tests__/**")
+	}
+	return c, patterns
+}
+
+// copyTemplate creates a project file from a template unless it exists.
+func (o Options) copyTemplate(template, rel string) FileReport {
+	if _, exists, err := o.read(rel); err != nil {
+		return skipped(rel, err)
+	} else if exists {
+		return FileReport{Path: rel, Action: Unchanged, Reason: "already present; never overwritten"}
+	}
+	data, err := os.ReadFile(filepath.Join(o.TemplateDir, template))
+	if err != nil {
+		return skipped(rel, fmt.Errorf("template: %v", err))
+	}
+	if err := o.write(rel, data); err != nil {
+		return skipped(rel, err)
+	}
+	return FileReport{Path: rel, Action: Created}
+}
+
+// gitignore makes sure local review output is ignored.
+func (o Options) gitignore() FileReport {
+	const rel = ".gitignore"
+	data, exists, err := o.read(rel)
+	if err != nil {
+		return skipped(rel, err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		switch strings.TrimSpace(line) {
+		case ".review", ".review/", "/.review", "/.review/":
+			return FileReport{Path: rel, Action: Unchanged}
+		}
+	}
+	var out []byte
+	out = append(out, data...)
+	if len(out) > 0 && out[len(out)-1] != '\n' {
+		out = append(out, '\n')
+	}
+	if len(out) > 0 {
+		out = append(out, '\n')
+	}
+	out = append(out, "# Local review packets (sdlc-review)\n"+ignoreEntry+"\n"...)
+	if err := o.write(rel, out); err != nil {
+		return skipped(rel, err)
+	}
+	if exists {
+		return FileReport{Path: rel, Action: Updated, Reason: "added " + ignoreEntry}
+	}
+	return FileReport{Path: rel, Action: Created}
+}

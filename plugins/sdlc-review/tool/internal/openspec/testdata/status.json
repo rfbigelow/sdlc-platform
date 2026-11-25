@@ -1,0 +1,110 @@
+{
+  "changeName": "first-reconciliation",
+  "schemaName": "spec-driven",
+  "planningHome": {
+    "kind": "repo",
+    "root": "/Users/rfbigelow/repos/cadastre",
+    "changesDir": "/Users/rfbigelow/repos/cadastre/openspec/changes",
+    "defaultSchema": "spec-driven"
+  },
+  "changeRoot": "/Users/rfbigelow/repos/cadastre/openspec/changes/first-reconciliation",
+  "artifactPaths": {
+    "proposal": {
+      "outputPath": "proposal.md",
+      "resolvedOutputPath": "/Users/rfbigelow/repos/cadastre/openspec/changes/first-reconciliation/proposal.md",
+      "existingOutputPaths": [
+        "/Users/rfbigelow/repos/cadastre/openspec/changes/first-reconciliation/proposal.md"
+      ]
+    },
+    "specs": {
+      "outputPath": "specs/**/*.md",
+      "resolvedOutputPath": "/Users/rfbigelow/repos/cadastre/openspec/changes/first-reconciliation/specs/**/*.md",
+      "existingOutputPaths": [
+        "/Users/rfbigelow/repos/cadastre/openspec/changes/first-reconciliation/specs/adjudication/spec.md",
+        "/Users/rfbigelow/repos/cadastre/openspec/changes/first-reconciliation/specs/conformance-rules/spec.md",
+        "/Users/rfbigelow/repos/cadastre/openspec/changes/first-reconciliation/specs/estates/spec.md",
+        "/Users/rfbigelow/repos/cadastre/openspec/changes/first-reconciliation/specs/findings/spec.md",
+        "/Users/rfbigelow/repos/cadastre/openspec/changes/first-reconciliation/specs/parcels/spec.md",
+        "/Users/rfbigelow/repos/cadastre/openspec/changes/first-reconciliation/specs/reconciliation/spec.md",
+        "/Users/rfbigelow/repos/cadastre/openspec/changes/first-reconciliation/specs/register/spec.md"
+      ]
+    },
+    "design": {
+      "outputPath": "design.md",
+      "resolvedOutputPath": "/Users/rfbigelow/repos/cadastre/openspec/changes/first-reconciliation/design.md",
+      "existingOutputPaths": [
+        "/Users/rfbigelow/repos/cadastre/openspec/changes/first-reconciliation/design.md"
+      ]
+    },
+    "tasks": {
+      "outputPath": "tasks.md",
+      "resolvedOutputPath": "/Users/rfbigelow/repos/cadastre/openspec/changes/first-reconciliation/tasks.md",
+      "existingOutputPaths": [
+        "/Users/rfbigelow/repos/cadastre/openspec/changes/first-reconciliation/tasks.md"
+      ]
+    }
+  },
+  "isPlanningComplete": true,
+  "isComplete": true,
+  "applyRequires": [
+    "tasks"
+  ],
+  "nextSteps": [
+    "All planning artifacts are complete. Run openspec instructions apply --change \"first-reconciliation\" --json to inspect implementation progress."
+  ],
+  "actionContext": {
+    "mode": "repo-local",
+    "sourceOfTruth": "repo",
+    "planningArtifacts": [
+      "proposal",
+      "specs",
+      "design",
+      "tasks"
+    ],
+    "linkedContext": [],
+    "allowedEditRoots": [
+      "/Users/rfbigelow/repos/cadastre"
+    ],
+    "requiresAffectedAreaSelection": false,
+    "constraints": [
+      "Repo-local change artifacts and implementation edits are scoped to this project."
+    ]
+  },
+  "artifacts": [
+    {
+      "id": "proposal",
+      "outputPath": "proposal.md",
+      "status": "done",
+      "requires": []
+    },
+    {
+      "id": "specs",
+      "outputPath": "specs/**/*.md",
+      "status": "done",
+      "requires": [
+        "proposal"
+      ]
+    },
+    {
+      "id": "design",
+      "outputPath": "design.md",
+      "status": "done",
+      "requires": [
+        "proposal"
+      ]
+    },
+    {
+      "id": "tasks",
+      "outputPath": "tasks.md",
+      "status": "done",
+      "requires": [
+        "specs",
+        "design"
+      ]
+    }
+  ],
+  "root": {
+    "path": "/Users/rfbigelow/repos/cadastre",
+    "source": "nearest"
+  }
+}

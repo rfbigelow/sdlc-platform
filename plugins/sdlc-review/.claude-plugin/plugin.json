@@ -1,0 +1,9 @@
+{
+  "name": "sdlc-review",
+  "version": "0.1.0",
+  "description": "Review packets for agent-written changes: scripted fact collectors and project scaffolding.",
+  "license": "MIT",
+  "author": {
+    "name": "Robert F. Bigelow Jr"
+  }
+}

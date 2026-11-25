@@ -1,0 +1,62 @@
+# Spec Delta
+
+## Purpose
+
+Defines how the review platform is packaged as a Claude Code marketplace and plugin, how it is versioned, and how a project gets it installed.
+
+## ADDED Requirements
+
+### Requirement: Repository is a valid marketplace
+The repository SHALL contain a marketplace manifest named `sdlc-platform` that lists the `sdlc-review` plugin by a relative path inside the repository, and that manifest SHALL pass Claude Code's strict plugin validation.
+
+#### Scenario: Marketplace validates
+- **WHEN** `claude plugin validate --strict` is run on the repository root
+- **THEN** it reports that validation passed and exits 0
+
+#### Scenario: Marketplace added from a local path
+- **WHEN** a user adds the repository directory as a marketplace
+- **THEN** the `sdlc-review` plugin is offered for installation from it
+
+### Requirement: Plugin is self-contained
+The `sdlc-review` plugin SHALL be a single directory that passes strict validation and holds everything it needs at runtime, because installation copies only that directory.
+
+#### Scenario: Plugin validates
+- **WHEN** `claude plugin validate --strict` is run on the plugin directory
+- **THEN** it reports that validation passed and exits 0
+
+#### Scenario: Installed copy works without the repository
+- **WHEN** the plugin directory is copied to another location and `scripts/sdlc --help` is run from the copy
+- **THEN** the command prints its usage and exits 0
+
+### Requirement: Version has one source
+The plugin version SHALL be declared only in the plugin manifest, and the marketplace entry SHALL NOT declare a version.
+
+#### Scenario: Version reported by the tool
+- **WHEN** `sdlc version` is run
+- **THEN** it prints the version from the plugin manifest
+
+#### Scenario: Marketplace entry has no version
+- **WHEN** the marketplace manifest is read
+- **THEN** the `sdlc-review` entry has no `version` field
+
+### Requirement: Tool is invoked through one launcher
+The plugin SHALL expose its command-line tool through a single launcher script, and every skill SHALL call the tool through that launcher using the plugin root path.
+
+#### Scenario: Launcher run from a project directory
+- **WHEN** the launcher is run with the working directory set to a project that has its own Go module
+- **THEN** the tool runs and treats that working directory as the project unless `--repo` says otherwise
+
+#### Scenario: Go toolchain missing
+- **WHEN** the launcher is run on a machine with no `go` command on PATH
+- **THEN** it exits non-zero with a message naming the missing prerequisite and the minimum Go version
+
+### Requirement: Skills are user-invocable under the plugin namespace
+Each skill the plugin ships SHALL be invocable as `/sdlc-review:<skill-name>`, and skills that write files SHALL be invocable only by the user, not by the model on its own initiative.
+
+#### Scenario: init-project is listed
+- **WHEN** the plugin is enabled in a session
+- **THEN** `/sdlc-review:init-project` is available as a command
+
+#### Scenario: init-project is not model-invoked
+- **WHEN** the `init-project` skill definition is read
+- **THEN** it disables model invocation

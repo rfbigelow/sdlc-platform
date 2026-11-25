@@ -1,0 +1,15 @@
+{
+  "changes": [
+    {
+      "name": "first-reconciliation",
+      "completedTasks": 0,
+      "totalTasks": 19,
+      "lastModified": "2026-10-04T20:41:36.519Z",
+      "status": "in-progress"
+    }
+  ],
+  "root": {
+    "path": "/Users/rfbigelow/repos/cadastre",
+    "source": "nearest"
+  }
+}

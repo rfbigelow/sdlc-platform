@@ -1,0 +1,14 @@
+{
+  "name": "sdlc-platform",
+  "description": "Personal AI SDLC platform: agent-driven code review built on OpenSpec.",
+  "owner": {
+    "name": "Robert F. Bigelow Jr"
+  },
+  "plugins": [
+    {
+      "name": "sdlc-review",
+      "source": "./plugins/sdlc-review",
+      "description": "Review packets for agent-written changes: scripted fact collectors and project scaffolding."
+    }
+  ]
+}

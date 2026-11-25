@@ -1,0 +1,34 @@
+#!/bin/sh
+# Launcher for the sdlc tool. Everything that calls the tool goes through
+# this script, so how the tool is built and run can change in one place.
+#
+# The tool is compiled from source with the local Go toolchain into a
+# per-user cache and then executed, so its exit codes reach the caller
+# unchanged ("go run" would flatten every failure to exit 1). If the cache
+# cannot be written, it falls back to "go run".
+set -eu
+
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+
+if ! command -v go >/dev/null 2>&1; then
+  echo "sdlc: the Go toolchain is required (go 1.24 or later) but 'go' was not found on PATH." >&2
+  echo "sdlc: install it from https://go.dev/dl/ and try again." >&2
+  exit 127
+fi
+
+export SDLC_PLUGIN_ROOT="$root"
+export SDLC_CALLER_DIR="$PWD"
+
+case "$(uname -s)" in
+  Darwin) cache_home="$HOME/Library/Caches" ;;
+  *) cache_home="${XDG_CACHE_HOME:-$HOME/.cache}" ;;
+esac
+# One binary per plugin location, so two installed versions never share one.
+key=$(printf '%s' "$root" | cksum | cut -d ' ' -f 1)
+bin="$cache_home/sdlc-review/$key/sdlc"
+
+if mkdir -p "$(dirname -- "$bin")" 2>/dev/null &&
+  go -C "$root/tool" build -o "$bin" ./cmd/sdlc 2>/dev/null; then
+  exec "$bin" --repo "$PWD" "$@"
+fi
+exec go -C "$root/tool" run ./cmd/sdlc --repo "$PWD" "$@"

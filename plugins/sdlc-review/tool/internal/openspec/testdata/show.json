@@ -1,0 +1,148 @@
+{
+  "id": "first-reconciliation",
+  "title": "Proposal: first-reconciliation",
+  "deltaCount": 3,
+  "deltas": [
+    {
+      "spec": "adjudication",
+      "operation": "ADDED",
+      "description": "Add requirement: The adjudicate command SHALL take a finding identity, the fingerprint the owner\nsaw, an outcome of accept-reality, accept-model, or waive, a reason, and for\nwaive an optional expiry. Accept-reality SHALL re-record the finding's\nregister fact from the observed claim as an adjudicated record and SHALL be\nrejected for findings that carry no registered fact (conformance findings).\nAccept-model SHALL record a standing divergence and change nothing in the\nregister. Waive SHALL cause the rule to evaluate as waived for that subject\nuntil expiry. Under no outcome SHALL any action be taken against the estate.\n(S2.10, E3.1, E6.1; *adjudication*, *standing divergence*, *waiver* in E1.)",
+      "requirement": {
+        "name": "A finding is adjudicated with one of three outcomes",
+        "text": "The adjudicate command SHALL take a finding identity, the fingerprint the owner\nsaw, an outcome of accept-reality, accept-model, or waive, a reason, and for\nwaive an optional expiry. Accept-reality SHALL re-record the finding's\nregister fact from the observed claim as an adjudicated record and SHALL be\nrejected for findings that carry no registered fact (conformance findings).\nAccept-model SHALL record a standing divergence and change nothing in the\nregister. Waive SHALL cause the rule to evaluate as waived for that subject\nuntil expiry. Under no outcome SHALL any action be taken against the estate.\n(S2.10, E3.1, E6.1; *adjudication*, *standing divergence*, *waiver* in E1.)",
+        "scenarios": [
+          {
+            "name": "Accept reality on classification drift",
+            "rawText": "- **WHEN** `payments` and `billing` are declared, a parcel's membership is\n  adjudicated to `payments`, the parcel carries label `estate=billing`, and the\n  resulting classification-drift finding on (parcel, membership) with observed\n  claim `billing` is adjudicated accept-reality with its current fingerprint\n- **THEN** the register holds (parcel, membership) = `billing` with provenance\n  adjudicated, and the next findings query returns no finding with identity\n  (parcel, membership, classification drift) in any state"
+          },
+          {
+            "name": "Accept reality rejected for conformance",
+            "rawText": "- **WHEN** a conformance finding (fact = a rule name) is adjudicated\n  accept-reality with its current fingerprint\n- **THEN** the command is rejected, the decision log is unchanged, and the\n  finding's state is unchanged"
+          },
+          {
+            "name": "Accept model raises a standing divergence",
+            "rawText": "- **WHEN** an open finding is adjudicated accept-model with its current\n  fingerprint\n- **THEN** the finding's state is resolved with outcome accept-model, every\n  register record is unchanged, and the finding is listed among standing\n  divergences"
+          },
+          {
+            "name": "Waive with expiry",
+            "rawText": "- **WHEN** a conformance finding is waived with a reason and an expiry, and\n  reconciliation runs with a current time before that expiry\n- **THEN** the rule evaluates as waived for that subject and the finding's\n  state is resolved with outcome waive"
+          },
+          {
+            "name": "Waive without expiry",
+            "rawText": "- **WHEN** a conformance finding is waived with a reason and no expiry, and\n  reconciliation later runs with the same evidence at any current time\n- **THEN** the rule evaluates as waived for that subject and the finding's\n  state is resolved with outcome waive"
+          }
+        ]
+      },
+      "requirements": [
+        {
+          "name": "A finding is adjudicated with one of three outcomes",
+          "text": "The adjudicate command SHALL take a finding identity, the fingerprint the owner\nsaw, an outcome of accept-reality, accept-model, or waive, a reason, and for\nwaive an optional expiry. Accept-reality SHALL re-record the finding's\nregister fact from the observed claim as an adjudicated record and SHALL be\nrejected for findings that carry no registered fact (conformance findings).\nAccept-model SHALL record a standing divergence and change nothing in the\nregister. Waive SHALL cause the rule to evaluate as waived for that subject\nuntil expiry. Under no outcome SHALL any action be taken against the estate.\n(S2.10, E3.1, E6.1; *adjudication*, *standing divergence*, *waiver* in E1.)",
+          "scenarios": [
+            {
+              "name": "Accept reality on classification drift",
+              "rawText": "- **WHEN** `payments` and `billing` are declared, a parcel's membership is\n  adjudicated to `payments`, the parcel carries label `estate=billing`, and the\n  resulting classification-drift finding on (parcel, membership) with observed\n  claim `billing` is adjudicated accept-reality with its current fingerprint\n- **THEN** the register holds (parcel, membership) = `billing` with provenance\n  adjudicated, and the next findings query returns no finding with identity\n  (parcel, membership, classification drift) in any state"
+            },
+            {
+              "name": "Accept reality rejected for conformance",
+              "rawText": "- **WHEN** a conformance finding (fact = a rule name) is adjudicated\n  accept-reality with its current fingerprint\n- **THEN** the command is rejected, the decision log is unchanged, and the\n  finding's state is unchanged"
+            },
+            {
+              "name": "Accept model raises a standing divergence",
+              "rawText": "- **WHEN** an open finding is adjudicated accept-model with its current\n  fingerprint\n- **THEN** the finding's state is resolved with outcome accept-model, every\n  register record is unchanged, and the finding is listed among standing\n  divergences"
+            },
+            {
+              "name": "Waive with expiry",
+              "rawText": "- **WHEN** a conformance finding is waived with a reason and an expiry, and\n  reconciliation runs with a current time before that expiry\n- **THEN** the rule evaluates as waived for that subject and the finding's\n  state is resolved with outcome waive"
+            },
+            {
+              "name": "Waive without expiry",
+              "rawText": "- **WHEN** a conformance finding is waived with a reason and no expiry, and\n  reconciliation later runs with the same evidence at any current time\n- **THEN** the rule evaluates as waived for that subject and the finding's\n  state is resolved with outcome waive"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "spec": "adjudication",
+      "operation": "ADDED",
+      "description": "Add requirement: The adjudicate command SHALL reject a decision whose fingerprint does not equal\nthe finding's current fingerprint, so a decision is never recorded against\nevidence the owner did not see. The recorded decision SHALL carry that\nfingerprint. (S2.10, S2.11.)",
+      "requirement": {
+        "name": "Decisions are bound to the evidence fingerprint",
+        "text": "The adjudicate command SHALL reject a decision whose fingerprint does not equal\nthe finding's current fingerprint, so a decision is never recorded against\nevidence the owner did not see. The recorded decision SHALL carry that\nfingerprint. (S2.10, S2.11.)",
+        "scenarios": [
+          {
+            "name": "Stale fingerprint rejected",
+            "rawText": "- **WHEN** a finding was adjudicated, a later survey changed its evidence so\n  it is reopened with a new fingerprint, and the owner adjudicates it again\n  with the fingerprint from before the change\n- **THEN** the command is rejected, the decision log is unchanged, and the\n  finding's state is still reopened"
+          },
+          {
+            "name": "Recorded decision carries the fingerprint",
+            "rawText": "- **WHEN** a finding is adjudicated accept-model with its current fingerprint\n- **THEN** the decision appended to the log carries the finding's identity,\n  the outcome accept-model, the reason, and that fingerprint"
+          },
+          {
+            "name": "Adjudicating an absent finding is rejected",
+            "rawText": "- **WHEN** the owner adjudicates a finding identity that the current\n  reconciliation does not produce\n- **THEN** the command is rejected and the decision log is unchanged"
+          }
+        ]
+      },
+      "requirements": [
+        {
+          "name": "Decisions are bound to the evidence fingerprint",
+          "text": "The adjudicate command SHALL reject a decision whose fingerprint does not equal\nthe finding's current fingerprint, so a decision is never recorded against\nevidence the owner did not see. The recorded decision SHALL carry that\nfingerprint. (S2.10, S2.11.)",
+          "scenarios": [
+            {
+              "name": "Stale fingerprint rejected",
+              "rawText": "- **WHEN** a finding was adjudicated, a later survey changed its evidence so\n  it is reopened with a new fingerprint, and the owner adjudicates it again\n  with the fingerprint from before the change\n- **THEN** the command is rejected, the decision log is unchanged, and the\n  finding's state is still reopened"
+            },
+            {
+              "name": "Recorded decision carries the fingerprint",
+              "rawText": "- **WHEN** a finding is adjudicated accept-model with its current fingerprint\n- **THEN** the decision appended to the log carries the finding's identity,\n  the outcome accept-model, the reason, and that fingerprint"
+            },
+            {
+              "name": "Adjudicating an absent finding is rejected",
+              "rawText": "- **WHEN** the owner adjudicates a finding identity that the current\n  reconciliation does not produce\n- **THEN** the command is rejected and the decision log is unchanged"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "spec": "adjudication",
+      "operation": "ADDED",
+      "description": "Add requirement: Declaring an estate, assigning a parcel, and setting an environment or title\nSHALL each be recorded as a decision in the same log as adjudications, carrying\nsubject, fact, value, and decision time, so that the register is fully\nreplayable from observations and decisions alone. (S2.1, S2.10, E6.4.)",
+      "requirement": {
+        "name": "Owner classifications are decisions",
+        "text": "Declaring an estate, assigning a parcel, and setting an environment or title\nSHALL each be recorded as a decision in the same log as adjudications, carrying\nsubject, fact, value, and decision time, so that the register is fully\nreplayable from observations and decisions alone. (S2.1, S2.10, E6.4.)",
+        "scenarios": [
+          {
+            "name": "Classification appears in the log",
+            "rawText": "- **WHEN** the owner assigns a parcel to the declared estate `payments`\n- **THEN** the decision log contains a decision with that parcel as subject,\n  fact membership, value `payments`, and a decision time"
+          },
+          {
+            "name": "Every owner declaration is logged",
+            "rawText": "- **WHEN** the owner declares `payments`, sets its environment to `prod`, and\n  sets its title to deliberately-mine\n- **THEN** the decision log grows by exactly three decisions, in that order,\n  each carrying `payments` as subject, the matching fact and value, and a\n  decision time"
+          }
+        ]
+      },
+      "requirements": [
+        {
+          "name": "Owner classifications are decisions",
+          "text": "Declaring an estate, assigning a parcel, and setting an environment or title\nSHALL each be recorded as a decision in the same log as adjudications, carrying\nsubject, fact, value, and decision time, so that the register is fully\nreplayable from observations and decisions alone. (S2.1, S2.10, E6.4.)",
+          "scenarios": [
+            {
+              "name": "Classification appears in the log",
+              "rawText": "- **WHEN** the owner assigns a parcel to the declared estate `payments`\n- **THEN** the decision log contains a decision with that parcel as subject,\n  fact membership, value `payments`, and a decision time"
+            },
+            {
+              "name": "Every owner declaration is logged",
+              "rawText": "- **WHEN** the owner declares `payments`, sets its environment to `prod`, and\n  sets its title to deliberately-mine\n- **THEN** the decision log grows by exactly three decisions, in that order,\n  each carrying `payments` as subject, the matching fact and value, and a\n  decision time"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "root": {
+    "path": "/Users/rfbigelow/repos/cadastre",
+    "source": "nearest"
+  }
+}

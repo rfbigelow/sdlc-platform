@@ -1,0 +1,36 @@
+{
+  "items": [
+    {
+      "id": "first-reconciliation",
+      "type": "change",
+      "valid": false,
+      "issues": [
+        {
+          "level": "WARNING",
+          "path": "adjudication/spec.md",
+          "message": "ADDED \"A finding is adjudicated with one of three outcomes\": Requirement text is very long (>500 characters). Move examples and edge cases into scenarios, or split it into separate requirements that each state one behavior."
+        }
+      ],
+      "durationMs": 21
+    }
+  ],
+  "summary": {
+    "totals": {
+      "items": 1,
+      "passed": 0,
+      "failed": 1
+    },
+    "byType": {
+      "change": {
+        "items": 1,
+        "passed": 0,
+        "failed": 1
+      }
+    }
+  },
+  "version": "1.0",
+  "root": {
+    "path": "/Users/rfbigelow/repos/cadastre",
+    "source": "nearest"
+  }
+}
