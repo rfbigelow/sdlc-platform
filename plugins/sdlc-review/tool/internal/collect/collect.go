@@ -4,7 +4,6 @@ package collect
 
 import (
 	"errors"
-	"fmt"
 	"time"
 
 	"sdlc/internal/config"
@@ -45,10 +44,8 @@ func Run(name string, o Options) envelope.Envelope {
 			return envelope.Fail(name, err.Error())
 		}
 		return runRanged(name, o, rng)
-	case "checks":
-		return Checks(o)
-	case "openspec":
-		return OpenSpec(o)
+	case "checks", "openspec":
+		return runUnranged(name, o)
 	}
 	return envelope.Fail(name, "unknown collector")
 }
@@ -67,10 +64,30 @@ func runRanged(name string, o Options, rng gitx.Range) envelope.Envelope {
 	return e
 }
 
+// Ranged reports whether a collector compares revisions. The others always
+// inspect the working tree and take no --base or --head.
+func Ranged(name string) bool {
+	return name == "diff" || name == "protected-paths" || name == "deps"
+}
+
+// runUnranged runs a collector that inspects the working tree.
+func runUnranged(name string, o Options) envelope.Envelope {
+	var e envelope.Envelope
+	if name == "checks" {
+		e = Checks(o)
+	} else {
+		e = OpenSpec(o)
+	}
+	e.Inspected = "worktree"
+	return e
+}
+
 // All is the combined document printed by "collect all".
 type All struct {
-	SchemaVersion int                          `json:"schemaVersion"`
-	Collectors    map[string]envelope.Envelope `json:"collectors"`
+	SchemaVersion int `json:"schemaVersion"`
+	// Notes say where the collectors did not all look at the same thing.
+	Notes      []string                     `json:"notes"`
+	Collectors map[string]envelope.Envelope `json:"collectors"`
 }
 
 // ExitCode is 1 when any collector errored.
@@ -86,16 +103,17 @@ func (a All) ExitCode() int {
 // RunAll runs every collector over one range. A collector named in skip is
 // reported as skipped; one collector's failure does not stop the others.
 func RunAll(o Options, skip map[string]bool) All {
-	all := All{SchemaVersion: 1, Collectors: map[string]envelope.Envelope{}}
+	all := All{SchemaVersion: 1, Notes: []string{}, Collectors: map[string]envelope.Envelope{}}
 	rng, rngErr := gitx.ResolveRange(o.Repo, o.Base, o.Head)
+	if o.Head != "" {
+		all.Notes = append(all.Notes, "--head applies to diff, protected-paths and deps only. checks and openspec inspected the working tree and the checked-out branch, which may differ from "+o.Head+".")
+	}
 	for _, name := range Names {
 		switch {
 		case skip[name]:
 			all.Collectors[name] = envelope.Skip(name, "excluded with --skip")
-		case name == "checks":
-			all.Collectors[name] = Checks(o)
-		case name == "openspec":
-			all.Collectors[name] = OpenSpec(o)
+		case !Ranged(name):
+			all.Collectors[name] = runUnranged(name, o)
 		case rngErr != nil:
 			all.Collectors[name] = envelope.Fail(name, rngErr.Error())
 		default:
@@ -105,12 +123,26 @@ func RunAll(o Options, skip map[string]bool) All {
 	return all
 }
 
-// loadConfig returns the project config, or nil with a reason when the
-// project has none. A config that exists but is invalid is an error.
+const missingConfig = "no " + config.RelPath + " in project; run /sdlc-review:init-project to create it"
+
+// loadConfig returns the working tree's project config, or nil with a
+// reason when the project has none. A config that exists but is invalid is
+// an error.
 func loadConfig(repo string) (cfg *config.Config, missing string, err error) {
 	cfg, err = config.Load(repo)
 	if errors.Is(err, config.ErrNotFound) {
-		return nil, fmt.Sprintf("%s; run /sdlc-review:init-project to create it", err), nil
+		return nil, missingConfig, nil
 	}
 	return cfg, "", err
+}
+
+// loadConfigAt returns the project config as it is on one side of the
+// range: the head being inspected, or the merge base. It is nil when that
+// side has no config.
+func loadConfigAt(repo string, rng gitx.Range, head bool) (*config.Config, error) {
+	data, ok, err := gitx.ReadAt(repo, rng, config.RelPath, head)
+	if err != nil || !ok {
+		return nil, err
+	}
+	return config.Parse(data)
 }

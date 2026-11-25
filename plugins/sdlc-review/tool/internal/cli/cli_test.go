@@ -10,13 +10,21 @@ import (
 	"sdlc/internal/gittest"
 )
 
-func run(t *testing.T, args ...string) (code int, stdout, stderr string) {
-	t.Helper()
+// pluginRoot is resolved once, before any test changes directory.
+var pluginRoot = func() string {
 	root, err := filepath.Abs("../../..")
 	if err != nil {
-		t.Fatal(err)
+		panic(err)
 	}
-	t.Setenv("SDLC_PLUGIN_ROOT", root)
+	return root
+}()
+
+func run(t *testing.T, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	t.Setenv("SDLC_PLUGIN_ROOT", pluginRoot)
+	// Run from an empty directory outside any repository, so a command
+	// that wrongly gets as far as writing cannot touch this repository.
+	t.Chdir(t.TempDir())
 	var out, errb bytes.Buffer
 	code = Run(args, &out, &errb)
 	return code, out.String(), errb.String()
@@ -35,6 +43,11 @@ func TestUsageErrorsExitTwo(t *testing.T) {
 		{"init", "--marketplace-dir", "x", "--marketplace-repo", "o/r"},
 		{"init", "--marketplace-dir", "x", "--ref", "v1"},
 		{"init", "--marketplace-repo", "o/r", "--scope", "user"},
+		// A machine path must never be written to the committed settings.
+		{"init", "--marketplace-dir", "x", "--scope", "project"},
+		// These collectors always inspect the working tree.
+		{"collect", "checks", "--head", "HEAD"},
+		{"collect", "openspec", "--base", "main"},
 	} {
 		code, out, errOut := run(t, args...)
 		if code != 2 || out != "" || !strings.Contains(errOut, "Usage:") {
@@ -95,6 +108,20 @@ func TestCollectOutsideRepositoryIsAnErrorEnvelope(t *testing.T) {
 	}
 	if code != 1 || len(all.Collectors) != 5 || all.Collectors["diff"].Status != "error" {
 		t.Errorf("exit %d, %+v", code, all)
+	}
+}
+
+func TestInitWithDirectoryDefaultsToLocalScope(t *testing.T) {
+	r := gittest.New(t)
+	code, out, errOut := run(t, "init", "--repo", r.Dir, "--marketplace-dir", "/abs/sdlc-platform")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if r.Exists(".claude/settings.json") || !r.Exists(".claude/settings.local.json") {
+		t.Error("a directory source must be written to local settings only")
+	}
+	if !strings.Contains(out, `"scope": "local"`) || !strings.Contains(out, "--scope local") {
+		t.Errorf("report does not say local scope: %s", out)
 	}
 }
 

@@ -18,6 +18,7 @@ Every collector prints exactly one JSON document:
 | `status` | `ok`, `skipped` or `error` |
 | `reason` | Why, when the status is `skipped` or `error` |
 | `range` | The commits compared (`diff`, `protected-paths` and `deps` only) |
+| `inspected` | `worktree` on `checks` and `openspec`, which always look at the working tree and checked-out branch |
 | `facts` | Collector-specific facts; `null` unless the status is `ok` |
 | `findings` | Issues a tool reported, each with `level`, `path`, `message` and `source` |
 
@@ -27,7 +28,9 @@ Exit codes: 0 for `ok` and `skipped`, 1 for `error`, 2 for a usage error.
 
 ## The comparison range
 
-`--base` defaults to the remote's default branch (`origin/HEAD`), then local `main`, then `master`. `--head` defaults to the working tree, including uncommitted and untracked files; pass `--head HEAD` to look at committed work only. The comparison is always between the head and its merge base with the base, which is what a pull request shows. `range.head` is `WORKTREE` for a working-tree head.
+`--base` defaults to the remote's default branch (`origin/HEAD`), then `origin/main`, `origin/master`, and only then local `main` or `master`, because a local default branch is often behind. `--head` defaults to the working tree, including uncommitted and untracked files; pass `--head HEAD` to look at committed work only. The comparison is always between the head and its merge base with the base, which is what a pull request shows. `range.head` is `WORKTREE` for a working-tree head.
+
+The range applies to `diff`, `protected-paths` and `deps`. Those collectors read `.sdlc/config.json` from the revision being inspected. `checks` and `openspec` can only inspect the working tree and the checked-out branch: they reject `--base` and `--head`, and `collect all --head <ref>` adds a note saying they did not use it.
 
 ## Project config
 
@@ -40,7 +43,7 @@ Collectors read `.sdlc/config.json`, which `/sdlc-review:init-project` creates:
 | `checks.build`, `checks.test`, `checks.lint` | `checks` | Shell commands; an empty string means not configured |
 | `checkTimeoutSeconds` | `checks` | Per-command timeout (default 600) |
 
-Patterns match repository-relative paths. `*` matches within one path segment, `?` matches one character, and a `**` segment matches any number of segments, including none. A pattern ending in `/` matches everything beneath it. A pattern with no `/` matches only at the repository root, so write `**/*.pem`, not `*.pem`, to match at any depth.
+Patterns match repository-relative paths. `*` matches within one path segment, `?` matches one character, and a `**` segment matches any number of segments, including none. A pattern ending in `/` matches everything beneath it. A pattern with no `/` matches only at the repository root, so write `**/*.pem`, not `*.pem`, to match at any depth. Every other character matches itself, including `[`, `]` and `\`, so `app/[id]/**` matches the directory literally named `[id]`. An empty pattern is a config error.
 
 The examples below are real output from a small demo repository, except the `openspec` example, which is from the pilot project with its delta list shortened.
 
@@ -56,7 +59,7 @@ Every changed file in the range.
 | `files[].added`, `files[].deleted` | Line counts; 0 for binary files |
 | `files[].binary` | Whether git treats the file as binary |
 | `files[].test` | Whether the path matches a `testPatterns` entry |
-| `files[].untracked` | Present and true for files not yet added to git |
+| `files[].untracked` | Present and true for files not in git's index. With `change: "deleted"` it means the file was removed from the index but is still on disk |
 | `testPatternsConfigured` | False when no test patterns exist, in which case no file is marked as a test |
 | `totals` | `files`, `added`, `deleted`, `binary`, `testFiles` |
 
@@ -66,14 +69,22 @@ Every changed file in the range.
   "schemaVersion": 1,
   "status": "ok",
   "range": {
-    "base": "5bc57db949316ad69a4c1bb41162eb203f300551",
-    "mergeBase": "5bc57db949316ad69a4c1bb41162eb203f300551",
+    "base": "94db97e65a8e32d12c5494ddb38fbadbe86f0396",
+    "mergeBase": "94db97e65a8e32d12c5494ddb38fbadbe86f0396",
     "head": "WORKTREE"
   },
   "facts": {
     "files": [
       {
         "path": ".github/workflows/ci.yml",
+        "change": "modified",
+        "added": 1,
+        "deleted": 1,
+        "binary": false,
+        "test": false
+      },
+      {
+        "path": ".sdlc/config.json",
         "change": "modified",
         "added": 1,
         "deleted": 1,
@@ -91,7 +102,7 @@ Every changed file in the range.
       {
         "path": "go.mod",
         "change": "modified",
-        "added": 4,
+        "added": 6,
         "deleted": 1,
         "binary": false,
         "test": false
@@ -108,9 +119,9 @@ Every changed file in the range.
     ],
     "testPatternsConfigured": true,
     "totals": {
-      "files": 4,
-      "added": 12,
-      "deleted": 2,
+      "files": 5,
+      "added": 15,
+      "deleted": 3,
       "binary": 0,
       "testFiles": 1
     }
@@ -123,11 +134,16 @@ Every changed file in the range.
 
 Changed files that match a protected pattern. Skipped, not empty, when the project has no patterns.
 
+A change cannot switch this off for itself. Patterns in the merge base's config still apply after a branch removes them, and `.sdlc/**` and `REVIEW.md` are always protected, so editing the review configuration is itself reported. That also covers `checks`: its commands come from the working tree, and weakening them shows up here as a hit on `.sdlc/config.json`.
+
 | Fact | Meaning |
 |---|---|
-| `patterns` | The patterns that were applied |
+| `patterns` | The configured patterns that were applied: the inspected revision's, then any the change removed |
+| `removedPatterns` | Patterns in the merge base's config that the inspected revision no longer has; still applied |
+| `builtIn` | Patterns that are always applied |
 | `hits[].path` | The path that matched |
 | `hits[].pattern` | The first pattern it matched |
+| `hits[].source` | `config`, `base-config` (the change removed this pattern) or `built-in` |
 | `hits[].change` | The file's change type |
 | `hits[].renamedTo` | Set when the match is on a rename's previous path: a protected file was moved away |
 
@@ -137,19 +153,33 @@ Changed files that match a protected pattern. Skipped, not empty, when the proje
   "schemaVersion": 1,
   "status": "ok",
   "range": {
-    "base": "5bc57db949316ad69a4c1bb41162eb203f300551",
-    "mergeBase": "5bc57db949316ad69a4c1bb41162eb203f300551",
+    "base": "94db97e65a8e32d12c5494ddb38fbadbe86f0396",
+    "mergeBase": "94db97e65a8e32d12c5494ddb38fbadbe86f0396",
     "head": "WORKTREE"
   },
   "facts": {
     "patterns": [
-      ".github/workflows/**",
-      "**/.env"
+      "**/.env",
+      ".github/workflows/**"
+    ],
+    "removedPatterns": [
+      ".github/workflows/**"
+    ],
+    "builtIn": [
+      ".sdlc/**",
+      "REVIEW.md"
     ],
     "hits": [
       {
         "path": ".github/workflows/ci.yml",
         "pattern": ".github/workflows/**",
+        "source": "base-config",
+        "change": "modified"
+      },
+      {
+        "path": ".sdlc/config.json",
+        "pattern": ".sdlc/**",
+        "source": "built-in",
         "change": "modified"
       }
     ]
@@ -167,8 +197,10 @@ Dependency changes. Go modules are parsed with `go mod edit -json`; changed mani
 | `manifests` | The `go.mod` files that changed |
 | `added[]`, `removed[]` | `manifest`, `module`, `version`, `direct` |
 | `changed[]` | `manifest`, `module`, `oldVersion`, `newVersion`, `direct`, and `wasDirect` when a module moved between direct and indirect |
+| `replaced[]` | `replace` directives: `change` (`added`, `removed`, `changed`), `module`, `moduleVersion`, `target`, `targetVersion`, and `oldTarget`, `oldTargetVersion` for the previous target. A replace swaps the code a module resolves to without moving any required version |
+| `directives[]` | `exclude` and `tool` directives added or removed: `directive`, `change`, `module`, `version` |
 | `toolchain[]` | Changes to a `go` or `toolchain` directive: `manifest`, `directive`, `old`, `new` |
-| `unparsed[]` | `path` and `change` of manifests and lockfiles for npm, Cargo, Python, Ruby, Unity and .NET |
+| `unparsed[]` | `path` and `change` of manifests and lockfiles for npm, Cargo, Python, Ruby, Unity and .NET, plus `go.work` and `vendor/modules.txt` |
 
 ```json
 {
@@ -176,8 +208,8 @@ Dependency changes. Go modules are parsed with `go mod edit -json`; changed mani
   "schemaVersion": 1,
   "status": "ok",
   "range": {
-    "base": "5bc57db949316ad69a4c1bb41162eb203f300551",
-    "mergeBase": "5bc57db949316ad69a4c1bb41162eb203f300551",
+    "base": "94db97e65a8e32d12c5494ddb38fbadbe86f0396",
+    "mergeBase": "94db97e65a8e32d12c5494ddb38fbadbe86f0396",
     "head": "WORKTREE"
   },
   "facts": {
@@ -202,6 +234,16 @@ Dependency changes. Go modules are parsed with `go mod edit -json`; changed mani
         "direct": true
       }
     ],
+    "replaced": [
+      {
+        "manifest": "go.mod",
+        "change": "added",
+        "module": "example.com/b",
+        "target": "example.com/b-fork",
+        "targetVersion": "v0.2.1"
+      }
+    ],
+    "directives": [],
     "toolchain": [],
     "unparsed": [
       {
@@ -216,7 +258,7 @@ Dependency changes. Go modules are parsed with `go mod edit -json`; changed mani
 
 ## checks
 
-Runs the configured build, test and lint commands with `sh -c` in the project directory, in that order. A command that exceeds the timeout is stopped along with its child processes.
+Runs the configured build, test and lint commands with `sh -c` in the project directory, in that order. A command that exceeds the timeout is stopped along with its child processes. A command that exits but leaves a background process running is judged by its own exit code.
 
 | Fact | Meaning |
 |---|---|
@@ -238,6 +280,7 @@ Runs the configured build, test and lint commands with `sh -c` in the project di
   "collector": "checks",
   "schemaVersion": 1,
   "status": "ok",
+  "inspected": "worktree",
   "facts": {
     "timeoutSeconds": 120,
     "checks": [
@@ -248,7 +291,7 @@ Runs the configured build, test and lint commands with `sh -c` in the project di
         "passed": true,
         "exitCode": 0,
         "timedOut": false,
-        "durationMs": 53,
+        "durationMs": 58,
         "outputTail": "",
         "outputTruncated": false
       },
@@ -259,7 +302,7 @@ Runs the configured build, test and lint commands with `sh -c` in the project di
         "passed": true,
         "exitCode": 0,
         "timedOut": false,
-        "durationMs": 58,
+        "durationMs": 61,
         "outputTail": "ok  \texample.com/demo/core\t(cached)\n",
         "outputTruncated": false
       },
@@ -306,6 +349,7 @@ Each strict-validation issue is also a finding. Strict mode treats warnings as f
   "collector": "openspec",
   "schemaVersion": 1,
   "status": "ok",
+  "inspected": "worktree",
   "facts": {
     "cliVersion": "2.1.1",
     "root": "/Users/rfbigelow/repos/cadastre",
@@ -376,11 +420,12 @@ Each strict-validation issue is also a finding. Strict mode treats warnings as f
 
 ## collect all
 
-Runs every collector over one range and prints one document with each envelope under `collectors`, keyed by name. One collector's failure does not stop the others; the command exits 1 if any collector's status is `error`. `--skip checks` leaves out the slow one and records it as skipped.
+Runs every collector over one range and prints one document with each envelope under `collectors`, keyed by name. One collector's failure does not stop the others; the command exits 1 if any collector's status is `error`. `--skip checks` leaves out the slow one and records it as skipped. `notes` is empty unless `--head` was given.
 
 ```json
 {
   "schemaVersion": 1,
+  "notes": [],
   "collectors": {
     "diff": { "collector": "diff", "status": "ok", "…": "…" },
     "protected-paths": { "…": "…" },

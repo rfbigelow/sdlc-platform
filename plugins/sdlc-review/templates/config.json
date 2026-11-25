@@ -1,6 +1,8 @@
 {
   "schemaVersion": 1,
   "protectedPaths": [
+    ".sdlc/**",
+    "REVIEW.md",
     ".github/workflows/**",
     "**/.env",
     "**/.env.*",

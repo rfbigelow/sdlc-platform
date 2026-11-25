@@ -36,6 +36,30 @@ type ToolchainChange struct {
 	New       string `json:"new"`
 }
 
+// ReplaceChange is a replace directive added, removed or retargeted. A
+// replace swaps the code a module path resolves to, so it changes what is
+// built even when no required version moves.
+type ReplaceChange struct {
+	Manifest string `json:"manifest"`
+	Change   string `json:"change"` // added, removed, changed
+	Module   string `json:"module"`
+	// ModuleVersion is set when the directive replaces one version only.
+	ModuleVersion string `json:"moduleVersion,omitempty"`
+	Target        string `json:"target,omitempty"`
+	TargetVersion string `json:"targetVersion,omitempty"`
+	OldTarget     string `json:"oldTarget,omitempty"`
+	OldVersion    string `json:"oldTargetVersion,omitempty"`
+}
+
+// DirectiveChange is an exclude or tool directive added or removed.
+type DirectiveChange struct {
+	Manifest  string `json:"manifest"`
+	Directive string `json:"directive"` // "exclude" or "tool"
+	Change    string `json:"change"`    // added, removed
+	Module    string `json:"module"`
+	Version   string `json:"version,omitempty"`
+}
+
 // UnparsedManifest is a changed dependency file this collector cannot parse.
 type UnparsedManifest struct {
 	Path   string `json:"path"`
@@ -44,12 +68,14 @@ type UnparsedManifest struct {
 
 // DepsFacts is the deps collector's facts.
 type DepsFacts struct {
-	Manifests []string           `json:"manifests"`
-	Added     []ModuleChange     `json:"added"`
-	Removed   []ModuleChange     `json:"removed"`
-	Changed   []ModuleChange     `json:"changed"`
-	Toolchain []ToolchainChange  `json:"toolchain"`
-	Unparsed  []UnparsedManifest `json:"unparsed"`
+	Manifests  []string           `json:"manifests"`
+	Added      []ModuleChange     `json:"added"`
+	Removed    []ModuleChange     `json:"removed"`
+	Changed    []ModuleChange     `json:"changed"`
+	Replaced   []ReplaceChange    `json:"replaced"`
+	Directives []DirectiveChange  `json:"directives"`
+	Toolchain  []ToolchainChange  `json:"toolchain"`
+	Unparsed   []UnparsedManifest `json:"unparsed"`
 }
 
 // Dependency files of ecosystems that are detected but not parsed.
@@ -60,6 +86,8 @@ var unparsedManifests = []string{
 	"**/Gemfile", "**/Gemfile.lock",
 	"**/Packages/manifest.json", "**/Packages/packages-lock.json",
 	"**/*.csproj", "**/packages.lock.json",
+	// Go workspaces and vendored module lists also change what is built.
+	"**/go.work", "**/vendor/modules.txt",
 }
 
 type goMod struct {
@@ -70,7 +98,12 @@ type goMod struct {
 		Version  string
 		Indirect bool
 	}
+	Replace []struct{ Old, New modVersion }
+	Exclude []modVersion
+	Tool    []struct{ Path string }
 }
+
+type modVersion struct{ Path, Version string }
 
 // Deps reports dependency changes in the range.
 func Deps(o Options, rng gitx.Range) envelope.Envelope {
@@ -80,7 +113,8 @@ func Deps(o Options, rng gitx.Range) envelope.Envelope {
 	}
 	facts := DepsFacts{
 		Manifests: []string{}, Added: []ModuleChange{}, Removed: []ModuleChange{},
-		Changed: []ModuleChange{}, Toolchain: []ToolchainChange{}, Unparsed: []UnparsedManifest{},
+		Changed: []ModuleChange{}, Replaced: []ReplaceChange{}, Directives: []DirectiveChange{},
+		Toolchain: []ToolchainChange{}, Unparsed: []UnparsedManifest{},
 	}
 	for _, f := range files {
 		if path.Base(f.Path) == "go.mod" {
@@ -174,6 +208,8 @@ func compareGoMod(facts *DepsFacts, manifest string, before, after goMod) {
 	if before.Toolchain != after.Toolchain {
 		facts.Toolchain = append(facts.Toolchain, ToolchainChange{Manifest: manifest, Directive: "toolchain", Old: before.Toolchain, New: after.Toolchain})
 	}
+	compareReplaces(facts, manifest, before, after)
+	compareDirectives(facts, manifest, before, after)
 	byModule := func(s []ModuleChange) {
 		sort.SliceStable(s, func(i, j int) bool {
 			if s[i].Manifest != s[j].Manifest {
@@ -185,4 +221,66 @@ func compareGoMod(facts *DepsFacts, manifest string, before, after goMod) {
 	byModule(facts.Added)
 	byModule(facts.Removed)
 	byModule(facts.Changed)
+}
+
+func compareReplaces(facts *DepsFacts, manifest string, before, after goMod) {
+	old := map[modVersion]modVersion{}
+	for _, r := range before.Replace {
+		old[r.Old] = r.New
+	}
+	seen := map[modVersion]bool{}
+	for _, r := range after.Replace {
+		seen[r.Old] = true
+		c := ReplaceChange{Manifest: manifest, Module: r.Old.Path, ModuleVersion: r.Old.Version, Target: r.New.Path, TargetVersion: r.New.Version}
+		prev, existed := old[r.Old]
+		switch {
+		case !existed:
+			c.Change = "added"
+		case prev != r.New:
+			c.Change, c.OldTarget, c.OldVersion = "changed", prev.Path, prev.Version
+		default:
+			continue
+		}
+		facts.Replaced = append(facts.Replaced, c)
+	}
+	for _, r := range before.Replace {
+		if !seen[r.Old] {
+			facts.Replaced = append(facts.Replaced, ReplaceChange{
+				Manifest: manifest, Change: "removed", Module: r.Old.Path, ModuleVersion: r.Old.Version,
+				OldTarget: r.New.Path, OldVersion: r.New.Version,
+			})
+		}
+	}
+}
+
+func compareDirectives(facts *DepsFacts, manifest string, before, after goMod) {
+	diff := func(directive string, old, cur []modVersion) {
+		in := func(list []modVersion, m modVersion) bool {
+			for _, x := range list {
+				if x == m {
+					return true
+				}
+			}
+			return false
+		}
+		for _, m := range cur {
+			if !in(old, m) {
+				facts.Directives = append(facts.Directives, DirectiveChange{Manifest: manifest, Directive: directive, Change: "added", Module: m.Path, Version: m.Version})
+			}
+		}
+		for _, m := range old {
+			if !in(cur, m) {
+				facts.Directives = append(facts.Directives, DirectiveChange{Manifest: manifest, Directive: directive, Change: "removed", Module: m.Path, Version: m.Version})
+			}
+		}
+	}
+	tools := func(m goMod) []modVersion {
+		var out []modVersion
+		for _, t := range m.Tool {
+			out = append(out, modVersion{Path: t.Path})
+		}
+		return out
+	}
+	diff("exclude", before.Exclude, after.Exclude)
+	diff("tool", tools(before), tools(after))
 }

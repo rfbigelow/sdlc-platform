@@ -26,7 +26,9 @@ type DiffFacts struct {
 
 // Diff reports every changed file in the range.
 func Diff(o Options, rng gitx.Range) envelope.Envelope {
-	cfg, _, err := loadConfig(o.Repo)
+	// Test patterns come from the revision being inspected, so a
+	// committed head is not judged by uncommitted config edits.
+	cfg, err := loadConfigAt(o.Repo, rng, true)
 	if err != nil {
 		return envelope.Fail("diff", err.Error())
 	}

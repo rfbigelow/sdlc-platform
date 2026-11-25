@@ -40,6 +40,13 @@ func TestLoadUnknownSchemaVersion(t *testing.T) {
 	}
 }
 
+func TestLoadEmptyPattern(t *testing.T) {
+	_, err := Load(write(t, `{"schemaVersion":1,"protectedPaths":["a/**",""]}`))
+	if err == nil || !strings.Contains(err.Error(), "protectedPaths[1]") {
+		t.Fatalf("err = %v, want one naming the empty pattern", err)
+	}
+}
+
 func TestLoadValid(t *testing.T) {
 	c, err := Load(write(t, `{"schemaVersion":1,"protectedPaths":["a/**"],"testPatterns":["**/*_test.go"],"checks":{"test":"make test"}}`))
 	if err != nil {

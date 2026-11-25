@@ -31,13 +31,16 @@ Options for collect:
   --repo <dir>            Project directory (default: current directory)
   --base <ref>            Compare against this ref (default: the default branch)
   --head <ref>            Revision to inspect (default: the working tree)
+                          --base and --head apply to diff, protected-paths and
+                          deps; checks and openspec always inspect the working tree
   --change <id>           OpenSpec change ID (default: resolved from the branch)
   --skip <names>          With "all": comma-separated collectors to leave out
 
 Options for init:
   --repo <dir>            Project directory (default: current directory)
   --dry-run               Report what would change without writing anything
-  --scope <scope>         Settings file to write: project (default) or local
+  --scope <scope>         Settings file to write: project or local (default:
+                          local with --marketplace-dir, otherwise project)
   --marketplace-dir <dir> Record a local directory as the marketplace source
   --marketplace-repo <owner/repo>
                           Record a GitHub repository as the marketplace source
@@ -162,6 +165,9 @@ func runCollect(globalRepo string, args []string, stdout, stderr io.Writer) int 
 	if fs.NArg() > 0 {
 		return usageError(stderr, fmt.Sprintf("unexpected argument %q", fs.Arg(0)))
 	}
+	if name != "all" && !collect.Ranged(name) && (*base != "" || *head != "") {
+		return usageError(stderr, fmt.Sprintf("--base and --head do not apply to %q, which always inspects the working tree", name))
+	}
 	skipSet := map[string]bool{}
 	if *skip != "" {
 		if name != "all" {
@@ -184,7 +190,7 @@ func runCollect(globalRepo string, args []string, stdout, stderr io.Writer) int 
 		// Not being able to find the repository is a collector error, not
 		// a usage error: report it in the same shape as any other.
 		if name == "all" {
-			all := collect.All{SchemaVersion: 1, Collectors: map[string]envelope.Envelope{}}
+			all := collect.All{SchemaVersion: 1, Notes: []string{}, Collectors: map[string]envelope.Envelope{}}
 			for _, n := range collect.Names {
 				all.Collectors[n] = envelope.Fail(n, err.Error())
 			}
@@ -211,7 +217,7 @@ func runInit(globalRepo string, args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(io.Discard)
 	repo := fs.String("repo", globalRepo, "")
 	dryRun := fs.Bool("dry-run", false, "")
-	scope := fs.String("scope", "project", "")
+	scope := fs.String("scope", "", "")
 	mdir := fs.String("marketplace-dir", "", "")
 	mrepo := fs.String("marketplace-repo", "", "")
 	ref := fs.String("ref", "", "")
@@ -221,11 +227,22 @@ func runInit(globalRepo string, args []string, stdout, stderr io.Writer) int {
 	if fs.NArg() > 0 {
 		return usageError(stderr, fmt.Sprintf("unexpected argument %q", fs.Arg(0)))
 	}
+	if (*mdir == "") == (*mrepo == "") {
+		return usageError(stderr, "give exactly one of --marketplace-dir or --marketplace-repo")
+	}
+	// A directory source is a path on this machine, so it belongs in the
+	// git-ignored local settings and must never reach the committed file.
+	if *scope == "" {
+		*scope = "project"
+		if *mdir != "" {
+			*scope = "local"
+		}
+	}
 	if *scope != "project" && *scope != "local" {
 		return usageError(stderr, "--scope must be project or local")
 	}
-	if (*mdir == "") == (*mrepo == "") {
-		return usageError(stderr, "give exactly one of --marketplace-dir or --marketplace-repo")
+	if *mdir != "" && *scope == "project" {
+		return usageError(stderr, "--marketplace-dir records a path on this machine and cannot be written at project scope; use --scope local, or --marketplace-repo for settings that are committed")
 	}
 	if *ref != "" && *mrepo == "" {
 		return usageError(stderr, "--ref only applies with --marketplace-repo")

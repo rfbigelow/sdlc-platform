@@ -1,6 +1,7 @@
 package gitx
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -86,7 +87,49 @@ func TestResolveRangeCommittedHead(t *testing.T) {
 }
 
 func TestTopLevelOutsideRepo(t *testing.T) {
-	if _, err := TopLevel(t.TempDir()); err == nil {
-		t.Fatal("expected an error outside a git repository")
+	_, err := TopLevel(t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "is not inside a git repository") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// Other failures must not be reported as "not inside a git repository".
+func TestTopLevelReportsOtherFailuresInGitsWords(t *testing.T) {
+	_, err := TopLevel(filepath.Join(t.TempDir(), "does-not-exist"))
+	if err == nil || strings.Contains(err.Error(), "is not inside a git repository") {
+		t.Fatalf("err = %v, want the underlying failure", err)
+	}
+}
+
+// With no origin/HEAD, the remote's main must win over a stale local main.
+func TestDefaultBasePrefersRemoteMainOverStaleLocalMain(t *testing.T) {
+	origin := gittest.New(t)
+	origin.Write("a.txt", "one\n")
+	origin.Commit("A")
+	clone := gittest.New(t)
+	clone.Git("remote", "add", "origin", origin.Dir)
+	clone.Git("fetch", "-q", "origin")
+	clone.Git("reset", "-q", "--hard", "origin/main") // local main at A
+
+	origin.Write("b.txt", "merged by someone else\n")
+	upstream := origin.Commit("B")
+	clone.Git("fetch", "-q", "origin")
+	clone.Git("checkout", "-q", "-b", "feature", "origin/main")
+	clone.Write("c.txt", "mine\n")
+	// Newer git sets origin/HEAD on fetch; remove it to get the state of a
+	// repository made with "git init" and "git remote add".
+	clone.Git("remote", "set-head", "origin", "--delete")
+
+	base, err := DefaultBase(clone.Dir)
+	if err != nil || base != "origin/main" {
+		t.Fatalf("DefaultBase = %q, %v; want origin/main", base, err)
+	}
+	rng, err := ResolveRange(clone.Dir, "", "")
+	if err != nil || rng.MergeBase != upstream {
+		t.Fatalf("merge base = %s, want %s (%v)", rng.MergeBase, upstream, err)
+	}
+	files, _ := ChangedFiles(clone.Dir, rng)
+	if len(files) != 1 || files[0].Path != "c.txt" {
+		t.Errorf("files = %+v, want only this branch's c.txt", files)
 	}
 }

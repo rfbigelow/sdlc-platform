@@ -41,13 +41,16 @@ type Finding struct {
 
 // Envelope is the single document a collector writes to standard output.
 type Envelope struct {
-	Collector     string    `json:"collector"`
-	SchemaVersion int       `json:"schemaVersion"`
-	Status        Status    `json:"status"`
-	Reason        string    `json:"reason,omitempty"`
-	Range         *Range    `json:"range,omitempty"`
-	Facts         any       `json:"facts"`
-	Findings      []Finding `json:"findings"`
+	Collector     string `json:"collector"`
+	SchemaVersion int    `json:"schemaVersion"`
+	Status        Status `json:"status"`
+	Reason        string `json:"reason,omitempty"`
+	Range         *Range `json:"range,omitempty"`
+	// Inspected is "worktree" for collectors that always look at the
+	// working tree and checked-out branch, whatever range was asked for.
+	Inspected string    `json:"inspected,omitempty"`
+	Facts     any       `json:"facts"`
+	Findings  []Finding `json:"findings"`
 }
 
 // New returns an ok envelope carrying facts.

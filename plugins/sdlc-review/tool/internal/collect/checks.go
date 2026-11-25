@@ -13,6 +13,10 @@ import (
 
 const outputTailBytes = 4000
 
+// waitDelay is how long to wait for a finished command's output pipes to
+// close when a background process it started still holds them.
+var waitDelay = 2 * time.Second
+
 // CheckResult is the outcome of one configured check command.
 type CheckResult struct {
 	Name       string `json:"name"`
@@ -81,7 +85,7 @@ func runCheck(dir, name, command string, timeout time.Duration) CheckResult {
 	// not only the shell.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = 2 * time.Second
+	cmd.WaitDelay = waitDelay
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 
@@ -102,6 +106,11 @@ func runCheck(dir, name, command string, timeout time.Duration) CheckResult {
 	}
 	var exitErr *exec.ExitError
 	switch {
+	case errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil:
+		// The command itself finished; a process it left running kept
+		// the output pipes open. Its own exit code is the result.
+		code := cmd.ProcessState.ExitCode()
+		res.ExitCode, res.Passed = &code, code == 0
 	case err == nil:
 		code := 0
 		res.ExitCode, res.Passed = &code, true

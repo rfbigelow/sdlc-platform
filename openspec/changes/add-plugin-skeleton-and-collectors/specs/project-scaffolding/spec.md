@@ -54,15 +54,30 @@ When a settings file already exists, `sdlc init` SHALL add only the marketplace 
 - **THEN** the file is byte-for-byte unchanged and is reported as `unchanged`
 
 ### Requirement: Marketplace source and settings scope are selectable
-`sdlc init` SHALL accept the marketplace source to record (a local directory, or a GitHub repository with an optional ref) and the settings scope to write it to (`project` or `local`).
+`sdlc init` SHALL accept the marketplace source to record (a local directory, or a GitHub repository with an optional ref) and the settings scope to write it to (`project` or `local`). The scope SHALL default to `local` for a directory source and `project` for a repository source.
 
 #### Scenario: Local directory at local scope
-- **WHEN** `sdlc init --marketplace-dir <path> --scope local` is run
+- **WHEN** `sdlc init --marketplace-dir <path>` is run with or without `--scope local`
 - **THEN** the enablement entries are written to `.claude/settings.local.json` and `.claude/settings.json` is not modified
 
 #### Scenario: GitHub repository pinned to a ref
 - **WHEN** `sdlc init --marketplace-repo <owner/repo> --ref <tag> --scope project` is run
 - **THEN** `.claude/settings.json` records a GitHub marketplace source with that ref and enables `sdlc-review@sdlc-platform`
+
+### Requirement: Machine-specific paths are never committed
+`sdlc init` SHALL refuse to write a local directory source at project scope, and when it writes local settings it SHALL make sure git ignores that file.
+
+#### Scenario: Directory source at project scope
+- **WHEN** `sdlc init --marketplace-dir <path> --scope project` is run
+- **THEN** it exits with code 2 and writes nothing
+
+#### Scenario: Local settings not yet ignored
+- **WHEN** `sdlc init` runs at local scope in a project where nothing ignores `.claude/settings.local.json`
+- **THEN** an ignore entry for that file is added to `.gitignore`
+
+#### Scenario: Local settings already ignored
+- **WHEN** `sdlc init` runs at local scope and git already ignores the local settings file
+- **THEN** no ignore entry for it is added
 
 ### Requirement: Scaffolding states the remaining manual step
 Because enabling a plugin in settings does not install it, the report SHALL include the exact `claude plugin install` command the user still has to run on each machine.
@@ -79,7 +94,7 @@ Because enabling a plugin in settings does not install it, the report SHALL incl
 - **THEN** the report notes that OpenSpec is missing and no `openspec/` directory is created
 
 ### Requirement: Config template carries starting values
-The generated `.sdlc/config.json` SHALL contain a protected-paths list pre-filled with secrets and CI workflow patterns, and check commands inferred from the project when a known convention is present.
+The generated `.sdlc/config.json` SHALL contain a protected-paths list pre-filled with the review configuration itself (`.sdlc/**`, `REVIEW.md`), secrets and CI workflow patterns, and check commands inferred from the project when a known convention is present.
 
 #### Scenario: Project with a Makefile
 - **WHEN** `sdlc init` is run in a project whose Makefile defines `build`, `test` and `lint` targets

@@ -31,7 +31,14 @@ func TestMatch(t *testing.T) {
 		{"/Makefile", "Makefile", true},
 		{"**", "anything/at/all", true},
 		{"", "x", false},
-		{"[", "[", false},
+		// Brackets and backslashes are literal, never a character class.
+		{"[", "[", true},
+		{"app/[id]/**", "app/[id]/page.tsx", true},
+		{"app/[id]/**", "app/i/page.tsx", false},
+		{"bad/[x/**", "bad/[x/f", true},
+		{`a\b/*`, `a\b/c`, true},
+		{"[a-c].txt", "b.txt", false},
+		{"[a-c].txt", "[a-c].txt", true},
 	}
 	for _, c := range cases {
 		if got := Match(c.pattern, c.name); got != c.want {

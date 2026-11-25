@@ -16,14 +16,14 @@ Arguments from the user: `$ARGUMENTS`
 
 1. **Work out the marketplace source.** The tool needs exactly one of:
    - `--marketplace-repo <owner/repo>`, optionally with `--ref <tag>`, for a marketplace published on GitHub. Use `--scope project` so the settings are committed.
-   - `--marketplace-dir <path>` for a local checkout of the platform repo. Use `--scope local`, because an absolute path on one machine must not be committed.
+   - `--marketplace-dir <path>` for a local checkout of the platform repo. This always writes local settings: the tool refuses `--scope project` here, because an absolute path on one machine must not be committed.
 
    If the arguments do not say which, ask the user. Do not guess a repository name.
 
 2. **Dry run.** Run:
 
    ```
-   ${CLAUDE_PLUGIN_ROOT}/scripts/sdlc init --dry-run <source flags> --scope <scope>
+   ${CLAUDE_PLUGIN_ROOT}/scripts/sdlc init --dry-run <source flags>
    ```
 
    Show the user the planned action for each file (`created`, `updated`, `unchanged`, `skipped`) and every entry in `notes`. If the command exits with a usage error, fix the flags and retry.

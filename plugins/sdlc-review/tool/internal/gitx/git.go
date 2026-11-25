@@ -36,7 +36,12 @@ func Run(dir string, args ...string) (string, error) {
 func TopLevel(dir string) (string, error) {
 	out, err := Run(dir, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return "", fmt.Errorf("%s is not inside a git repository", dir)
+		if strings.Contains(err.Error(), "not a git repository") {
+			return "", fmt.Errorf("%s is not inside a git repository", dir)
+		}
+		// A missing git binary, a missing directory or an ownership
+		// refusal is a different problem: report git's own words.
+		return "", fmt.Errorf("cannot find the git repository for %s: %v", dir, err)
 	}
 	return strings.TrimSpace(out), nil
 }
@@ -59,19 +64,21 @@ func resolve(repo, ref string) (string, error) {
 }
 
 // DefaultBase returns the ref to compare against when none is given: the
-// remote's default branch, else a local main, else a local master.
+// remote's default branch, else the remote's main or master, else a local
+// main or master. Remote branches come first because a local main is often
+// behind, which would pull other people's merged commits into the range.
 func DefaultBase(repo string) (string, error) {
 	if out, err := Run(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err == nil {
 		if ref := strings.TrimSpace(out); ref != "" {
 			return ref, nil
 		}
 	}
-	for _, ref := range []string{"main", "master"} {
+	for _, ref := range []string{"origin/main", "origin/master", "main", "master"} {
 		if _, err := resolve(repo, ref); err == nil {
 			return ref, nil
 		}
 	}
-	return "", errors.New("no default branch found (tried origin/HEAD, main, master); pass --base")
+	return "", errors.New("no default branch found (tried origin/HEAD, origin/main, origin/master, main, master); pass --base")
 }
 
 // Range is a resolved comparison: Head against its merge base with Base.
@@ -219,6 +226,13 @@ func ChangedFiles(repo string, r Range) ([]FileChange, error) {
 		}
 		for _, p := range strings.Split(strings.TrimSuffix(out, "\x00"), "\x00") {
 			if p == "" {
+				continue
+			}
+			if j, ok := index[p]; ok {
+				// Removed from the index but still on disk: git has
+				// already reported it once. Mark that entry instead of
+				// listing the path a second time.
+				files[j].Untracked = true
 				continue
 			}
 			fc := FileChange{Path: p, Change: "added", Untracked: true}

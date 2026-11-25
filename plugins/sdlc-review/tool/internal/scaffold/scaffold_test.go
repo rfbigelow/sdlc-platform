@@ -228,6 +228,56 @@ func contains(list []string, s string) bool {
 	return false
 }
 
+// At local scope the settings file holds a machine path, so it must be
+// ignored before anyone runs "git add".
+func TestLocalSettingsAreIgnored(t *testing.T) {
+	// Isolate from the machine's global ignore file, which often
+	// already lists Claude Code's local settings.
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	local := func(r *gittest.Repo) Options {
+		return Options{Repo: r.Dir, TemplateDir: templates(t), Scope: "local", MarketplaceDir: "/abs/sdlc-platform"}
+	}
+	r := gittest.New(t)
+	mustInit(t, local(r))
+	if !strings.Contains(r.Read(".gitignore"), ".claude/settings.local.json") {
+		t.Errorf(".gitignore = %q", r.Read(".gitignore"))
+	}
+	if st := r.Git("status", "--porcelain", "--untracked-files=all"); strings.Contains(st, "settings.local.json") {
+		t.Errorf("local settings would be committed:\n%s", st)
+	}
+	for p, a := range actions(mustInit(t, local(r))) {
+		if a != Unchanged {
+			t.Errorf("%s: %s on second run", p, a)
+		}
+	}
+
+	// Already ignored: nothing is added.
+	pre := gittest.New(t)
+	pre.Write(".gitignore", ".review/\n.claude/*.local.json\n")
+	rep := mustInit(t, local(pre))
+	if actions(rep)[".gitignore"] != Unchanged {
+		t.Errorf(".gitignore action = %s", actions(rep)[".gitignore"])
+	}
+
+	// Project scope never touches it.
+	proj := gittest.New(t)
+	mustInit(t, opts(t, proj))
+	if strings.Contains(proj.Read(".gitignore"), "settings.local.json") {
+		t.Error("project scope added a local-settings ignore entry")
+	}
+}
+
+func TestTemplateProtectsReviewConfiguration(t *testing.T) {
+	r := gittest.New(t)
+	mustInit(t, opts(t, r))
+	cfg, _ := config.Load(r.Dir)
+	joined := " " + strings.Join(cfg.ProtectedPaths, " ") + " "
+	if !strings.Contains(joined, " .sdlc/** ") || !strings.Contains(joined, " REVIEW.md ") {
+		t.Errorf("protectedPaths = %v", cfg.ProtectedPaths)
+	}
+}
+
 func TestInstallCommandProjectScope(t *testing.T) {
 	rep := mustInit(t, opts(t, gittest.New(t)))
 	if !contains(rep.InstallCommands, "claude plugin install "+PluginID+" --scope project") {

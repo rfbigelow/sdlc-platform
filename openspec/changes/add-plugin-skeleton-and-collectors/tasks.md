@@ -71,6 +71,20 @@
 - [x] 11.3 Run `sdlc collect all` in cadastre on its current working tree; verify all five envelopes are present, none has status `error`, and the `openspec` facts agree with `openspec status --change first-reconciliation`
 - [x] 11.4 Run `openspec validate add-plugin-skeleton-and-collectors --strict` and check each spec scenario against a passing test or a task above; verify no scenario is left without one
 
+## 12. Fixes from the first code review
+
+- [x] 12.1 Record a passing check as passed when it leaves a background process holding its output; verified by a test with `sleep 20 & echo started`
+- [x] 12.2 Report `replace`, `exclude` and `tool` changes in `go.mod`, and list `go.work` and `vendor/modules.txt` as unparsed; verified by tests for an added, removed and retargeted replace
+- [x] 12.3 Match `[`, `]` and `\` literally in patterns and reject empty patterns when the config loads; verified by glob table tests and a config test
+- [x] 12.4 Apply merge-base protected patterns and the built-in `.sdlc/**` and `REVIEW.md` patterns, with a `source` on each hit, and add both to the config template; verified by tests where a branch removes a pattern, empties the list, and deletes the config
+- [x] 12.5 Prefer `origin/main` and `origin/master` over local branches as the default base; verified by a test with a stale local `main` and no `origin/HEAD`
+- [x] 12.6 Reject `--base` and `--head` for `checks` and `openspec`, record `inspected` and a `collect all` note, and read config from the inspected revision; verified by CLI and collector tests
+- [x] 12.7 List a file removed from the index but kept on disk once; verified by a test using `git rm --cached`
+- [x] 12.8 Default `sdlc init --marketplace-dir` to local scope, refuse it at project scope, and ignore `.claude/settings.local.json` when git does not already; verified by CLI and scaffolding tests
+- [x] 12.9 Report git failures other than "not a git repository" in git's own words; verified by a test with a missing directory
+- [x] 12.10 Confirm the `owner/repo#ref` form against the marketplace reference; no change needed
+- [x] 12.11 Update `plugins/sdlc-review/docs/collectors.md` and the `init-project` skill for the changed behaviour, with examples regenerated from current output; verified by re-running the commands that produced them
+
 ## Workflow follow-up
 
 - Fill in cadastre's protected-paths list (its never-graduate surfaces) with the owner before step 3 relies on it.

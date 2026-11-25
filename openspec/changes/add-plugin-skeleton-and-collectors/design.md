@@ -109,14 +109,14 @@ exec "<user cache>/sdlc-review/<key>/sdlc" --repo "$PWD" "$@"
 
 ### 5. Comparison range
 
-`base` defaults to the remote default branch (`origin/HEAD`), falling back to local `main` then `master`. `head` defaults to the working tree, so local runs see uncommitted work. The comparison is always against `git merge-base base head`, matching what a PR shows. File facts come from `git diff --name-status -z -M` and `--numstat -z`; `-z` keeps unusual file names intact. Untracked files are included for a working-tree head.
+`base` defaults to the remote default branch (`origin/HEAD`), then `origin/main` and `origin/master`, and only then local `main` or `master` (see Decision 11). `head` defaults to the working tree, so local runs see uncommitted work. The comparison is always against `git merge-base base head`, matching what a PR shows. File facts come from `git diff --name-status -z -M` and `--numstat -z`; `-z` keeps unusual file names intact. Untracked files are included for a working-tree head.
 
 ### 6. Per-project config is `.sdlc/config.json`
 
 ```json
 {
   "schemaVersion": 1,
-  "protectedPaths": [".github/workflows/**", "**/*.pem", "**/.env*"],
+  "protectedPaths": [".sdlc/**", "REVIEW.md", ".github/workflows/**", "**/*.pem", "**/.env*"],
   "testPatterns": ["**/*_test.go"],
   "checks": {
     "build": "make build",
@@ -162,6 +162,22 @@ The `init-project` skill is a thin wrapper: it runs `sdlc init --dry-run`, shows
 ### 10. Pilot install uses a local-path marketplace at local scope
 
 The repository has no GitHub remote yet. For this change the pilot is wired with `sdlc init --marketplace-dir ~/repos/sdlc-platform --scope local`, which writes to cadastre's git-ignored `.claude/settings.local.json`. No machine-specific path is committed to cadastre. Committed, GitHub-sourced settings follow once the platform repo is published.
+
+### 11. Fixes from the first code review
+
+A fresh-context review of the implementation (`/code-review` at high effort over `main...HEAD`) reported ten findings. Nine were fixed, each with a regression test; the tenth was checked and needed no change. The ones that changed specified behaviour:
+
+- **A change cannot hide from `protected-paths`.** Config is the thing being protected, so trusting only the branch's copy let a branch delete a pattern, or the whole file, and report nothing. Patterns from the merge-base config are applied as well, and `.sdlc/**` and `REVIEW.md` are built-in patterns. This is the collector-level counterpart of the "decision laundering" rule in `docs/design.md`. *Alternative considered:* read config only from the merge base. Rejected because a branch that legitimately adds a protected path would not be held to it.
+- **`checks` is covered indirectly.** Its commands still come from the working tree, since a branch must be able to change how it is built. An edit that weakens them now shows up as a protected-path hit on `.sdlc/config.json`.
+- **`deps` reports `replace`, `exclude` and `tool`.** A `replace` swaps the code a module path resolves to without moving any required version, which is exactly what a dependency report must not miss. `go.work` and `vendor/modules.txt` are listed as unparsed.
+- **`--base` and `--head` are rejected by `checks` and `openspec`,** which can only inspect the working tree and checked-out branch. `collect all --head` records that in a note and in each envelope's `inspected` field. `diff` and `protected-paths` read config from the inspected revision.
+- **Default base prefers the remote.** The order is `origin/HEAD`, `origin/main`, `origin/master`, then local `main`, `master`. This changes Decision 5.
+- **`sdlc init --marketplace-dir` defaults to local scope and refuses project scope,** and adds `.claude/settings.local.json` to `.gitignore` when git does not already ignore it. This enforces Decision 10 in the tool instead of relying on the caller.
+- **Glob patterns treat `[`, `]` and `\` literally.** They were passed to the standard library's matcher, where an unbalanced bracket made a pattern silently match nothing.
+
+Also fixed: a passing check reported as failed when it left a background process running; a file removed from the index but kept on disk listed twice; every git failure reported as "not inside a git repository".
+
+Not changed: the review questioned the `owner/repo#ref` form in the printed `claude plugin marketplace add` command. The marketplace reference documents both `owner/repo#ref` and `owner/repo@ref`.
 
 ## Risks / Trade-offs
 

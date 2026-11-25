@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // RelPath is the config file's location inside a project.
@@ -60,6 +61,13 @@ func Parse(data []byte) (*Config, error) {
 	}
 	if c.SchemaVersion != SchemaVersion {
 		return nil, fmt.Errorf("%s: unsupported schemaVersion %d (this tool reads %d)", RelPath, c.SchemaVersion, SchemaVersion)
+	}
+	for field, patterns := range map[string][]string{"protectedPaths": c.ProtectedPaths, "testPatterns": c.TestPatterns} {
+		for i, p := range patterns {
+			if strings.TrimSpace(p) == "" {
+				return nil, fmt.Errorf("%s: %s[%d] is empty", RelPath, field, i)
+			}
+		}
 	}
 	if c.CheckTimeoutSeconds < 0 {
 		return nil, fmt.Errorf("%s: checkTimeoutSeconds must not be negative", RelPath)

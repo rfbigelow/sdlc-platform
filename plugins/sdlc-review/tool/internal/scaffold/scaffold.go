@@ -23,6 +23,9 @@ const (
 	Plugin      = "sdlc-review"
 	PluginID    = Plugin + "@" + Marketplace
 	ignoreEntry = ".review/"
+
+	projectSettings = ".claude/settings.json"
+	localSettings   = ".claude/settings.local.json"
 )
 
 // Options controls one scaffolding run.
@@ -155,9 +158,9 @@ func skipped(rel string, err error) FileReport {
 // settings adds the marketplace and plugin enablement entries to the
 // settings file for the chosen scope, leaving everything else as it was.
 func (o Options) settings() FileReport {
-	rel := ".claude/settings.json"
+	rel := projectSettings
 	if o.Scope == "local" {
-		rel = ".claude/settings.local.json"
+		rel = localSettings
 	}
 	data, exists, err := o.read(rel)
 	if err != nil {
@@ -347,18 +350,40 @@ func (o Options) copyTemplate(template, rel string) FileReport {
 	return FileReport{Path: rel, Action: Created}
 }
 
-// gitignore makes sure local review output is ignored.
+// ignored reports whether git already ignores a path, by any ignore file.
+func (o Options) ignored(rel string) bool {
+	_, err := gitx.Run(o.Repo, "check-ignore", "-q", rel)
+	return err == nil
+}
+
+// gitignore makes sure local review output, and at local scope the local
+// settings file, are ignored.
 func (o Options) gitignore() FileReport {
 	const rel = ".gitignore"
 	data, exists, err := o.read(rel)
 	if err != nil {
 		return skipped(rel, err)
 	}
+	var add, added []string
+	hasReview := false
 	for _, line := range strings.Split(string(data), "\n") {
 		switch strings.TrimSpace(line) {
 		case ".review", ".review/", "/.review", "/.review/":
-			return FileReport{Path: rel, Action: Unchanged}
+			hasReview = true
 		}
+	}
+	if !hasReview {
+		add = append(add, "# Local review packets (sdlc-review)", ignoreEntry)
+		added = append(added, ignoreEntry)
+	}
+	// Local settings hold this machine's marketplace path. If nothing
+	// ignores the file yet, it would be committed by the next "git add".
+	if o.Scope == "local" && !o.ignored(localSettings) {
+		add = append(add, "# Machine-local Claude Code settings", localSettings)
+		added = append(added, localSettings)
+	}
+	if len(add) == 0 {
+		return FileReport{Path: rel, Action: Unchanged}
 	}
 	var out []byte
 	out = append(out, data...)
@@ -368,12 +393,12 @@ func (o Options) gitignore() FileReport {
 	if len(out) > 0 {
 		out = append(out, '\n')
 	}
-	out = append(out, "# Local review packets (sdlc-review)\n"+ignoreEntry+"\n"...)
+	out = append(out, strings.Join(add, "\n")+"\n"...)
 	if err := o.write(rel, out); err != nil {
 		return skipped(rel, err)
 	}
 	if exists {
-		return FileReport{Path: rel, Action: Updated, Reason: "added " + ignoreEntry}
+		return FileReport{Path: rel, Action: Updated, Reason: "added " + strings.Join(added, " and ")}
 	}
 	return FileReport{Path: rel, Action: Created}
 }
