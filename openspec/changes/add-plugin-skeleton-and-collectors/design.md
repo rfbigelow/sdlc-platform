@@ -179,6 +179,10 @@ Also fixed: a passing check reported as failed when it left a background process
 
 Not changed: the review questioned the `owner/repo#ref` form in the printed `claude plugin marketplace add` command. The marketplace reference documents both `owner/repo#ref` and `owner/repo@ref`.
 
+### 12. Install guidance depends on scope
+
+The owner ran `/sdlc-review:init-project` at local scope and was told to install the plugin "on each machine", which made no sense: the plugin was installed and running, and local settings are not shared with any other machine. The report now carries an `installNote` that says where installation is still needed. At local scope that is nowhere, unless the tool was run directly before installing. At project scope it is every other machine or clone. The skill never asks the user to install on the machine it is running on.
+
 ## Risks / Trade-offs
 
 - **Sandboxed compilation may be blocked.** Compiling writes to the Go build cache and the launcher's binary cache, both outside the project, and a Bash sandbox may deny that. → Spike result (task 1.1): compiling and running worked from Claude Code's Bash tool in this session, including the pilot run. That session was not known to have sandboxing enforced, so a sandboxed session remains untested. If it fails there, point `GOCACHE` and the launcher's cache at a writable directory.

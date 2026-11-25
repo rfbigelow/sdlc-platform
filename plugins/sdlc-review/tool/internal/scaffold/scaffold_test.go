@@ -217,6 +217,11 @@ func TestLocalScopeWithDirectory(t *testing.T) {
 	if !contains(rep.InstallCommands, want) {
 		t.Errorf("install commands = %v, want %q", rep.InstallCommands, want)
 	}
+	// Local settings are not shared, so the report must not tell the
+	// owner to install on other machines.
+	if !strings.Contains(rep.InstallNote, "this machine only") || !strings.Contains(rep.InstallNote, "nothing more is needed") || strings.Contains(rep.InstallNote, "Each other machine") {
+		t.Errorf("install note = %q", rep.InstallNote)
+	}
 }
 
 func contains(list []string, s string) bool {
@@ -282,6 +287,9 @@ func TestInstallCommandProjectScope(t *testing.T) {
 	rep := mustInit(t, opts(t, gittest.New(t)))
 	if !contains(rep.InstallCommands, "claude plugin install "+PluginID+" --scope project") {
 		t.Errorf("install commands = %v", rep.InstallCommands)
+	}
+	if !strings.Contains(rep.InstallNote, "Each other machine or clone") || !strings.Contains(rep.InstallNote, "already installed") {
+		t.Errorf("install note = %q", rep.InstallNote)
 	}
 }
 

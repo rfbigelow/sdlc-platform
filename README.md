@@ -27,7 +27,7 @@ claude plugin marketplace add /path/to/sdlc-platform --scope local
 claude plugin install sdlc-review@sdlc-platform --scope local
 ```
 
-Then, in a Claude Code session in that project, run `/sdlc-review:init-project --marketplace-dir /path/to/sdlc-platform --scope local` to scaffold its footprint.
+Then, in a Claude Code session in that project, run `/sdlc-review:init-project --marketplace-dir /path/to/sdlc-platform` to scaffold its footprint. A directory source is always written to the project's git-ignored local settings.
 
 ## Validate and test
 

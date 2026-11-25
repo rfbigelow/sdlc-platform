@@ -79,12 +79,20 @@ When a settings file already exists, `sdlc init` SHALL add only the marketplace 
 - **WHEN** `sdlc init` runs at local scope and git already ignores the local settings file
 - **THEN** no ignore entry for it is added
 
-### Requirement: Scaffolding states the remaining manual step
-Because enabling a plugin in settings does not install it, the report SHALL include the exact `claude plugin install` command the user still has to run on each machine.
+### Requirement: Scaffolding says where installation is still needed
+Because enabling a plugin in settings does not install it, the report SHALL include the exact `claude plugin install` command for the chosen scope and SHALL say where it is still needed. The `init-project` skill, which only runs where the plugin is already installed, SHALL NOT tell the user to install it on the current machine.
 
 #### Scenario: Install command in the report
 - **WHEN** `sdlc init` completes
 - **THEN** the report contains the install command for `sdlc-review@sdlc-platform` at the chosen scope
+
+#### Scenario: Local scope
+- **WHEN** `sdlc init` completes at local scope
+- **THEN** the report says the settings apply to this machine only and that nothing more is needed where the plugin is already installed, and the skill says nothing about installing
+
+#### Scenario: Project scope
+- **WHEN** `sdlc init` completes at project scope
+- **THEN** the report says each other machine or clone needs the install commands once, and the skill passes that on without asking the user to install on the current machine
 
 ### Requirement: Missing OpenSpec is reported, not created
 `sdlc init` SHALL report whether the project has an OpenSpec root and SHALL NOT initialise OpenSpec itself.

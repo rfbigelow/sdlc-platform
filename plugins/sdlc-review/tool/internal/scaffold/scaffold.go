@@ -70,9 +70,12 @@ type Report struct {
 	} `json:"openspec"`
 	// Notes are things the owner still has to do by hand.
 	Notes []string `json:"notes"`
-	// InstallCommands must be run on each machine: enabling a plugin in
-	// settings does not install it.
+	// InstallCommands register the marketplace and install the plugin.
+	// Enabling a plugin in settings does not install it, so these are
+	// needed wherever it is not installed yet; InstallNote says where
+	// that is for the chosen scope.
 	InstallCommands []string `json:"installCommands"`
+	InstallNote     string   `json:"installNote"`
 }
 
 // Failed reports whether any file was skipped, which only happens when
@@ -120,6 +123,11 @@ func Init(o Options) (Report, error) {
 	r.InstallCommands = []string{
 		fmt.Sprintf("claude plugin marketplace add %s --scope %s", shellQuote(source), o.Scope),
 		fmt.Sprintf("claude plugin install %s --scope %s", PluginID, o.Scope),
+	}
+	if o.Scope == "local" {
+		r.InstallNote = "Local settings apply to this checkout on this machine only. If the plugin is already installed for this project, as it is when this ran from the plugin's own init-project command, nothing more is needed. Otherwise run installCommands here once."
+	} else {
+		r.InstallNote = "These settings are committed, so they enable the plugin for every clone of the project, but they do not install it. Each other machine or clone needs installCommands once. Nothing more is needed where the plugin is already installed."
 	}
 	return r, nil
 }

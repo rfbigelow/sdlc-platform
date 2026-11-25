@@ -33,7 +33,9 @@ Arguments from the user: `$ARGUMENTS`
 4. **Report.** Tell the user:
    - what was written;
    - each entry in `notes`, since those are things they still have to fill in by hand (check commands, test patterns, protected paths, a missing OpenSpec root);
-   - the commands in `installCommands`, which they must run on each machine: enabling a plugin in settings does not install it.
+   - about installing, only what applies. You are running from the installed plugin, so never tell the user to install it on this machine.
+     - At local scope, say nothing about installing: local settings are not shared, and the plugin is already installed here.
+     - At project scope, the settings are committed. Say that other machines and clones of the project need the commands in `installCommands` once, because enabling a plugin in settings does not install it.
 
 ## Rules
 

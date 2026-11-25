@@ -85,6 +85,10 @@
 - [x] 12.10 Confirm the `owner/repo#ref` form against the marketplace reference; no change needed
 - [x] 12.11 Update `plugins/sdlc-review/docs/collectors.md` and the `init-project` skill for the changed behaviour, with examples regenerated from current output; verified by re-running the commands that produced them
 
+## 13. Fixes from the owner's hands-on check
+
+- [x] 13.1 Stop `init-project` telling the user to install a plugin they are already running: add `installNote` to the report saying where installation is still needed for each scope, and have the skill mention installing only at project scope and only for other machines; verified by scaffolding tests for both scopes and by reading the skill text
+
 ## Workflow follow-up
 
 - Fill in cadastre's protected-paths list (its never-graduate surfaces) with the owner before step 3 relies on it.
