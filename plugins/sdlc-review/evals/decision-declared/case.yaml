@@ -1,0 +1,9 @@
+schema_version: "1.1"
+name: decision-declared
+tags: [seeded]
+runs: 1
+context:
+  scaffold_script: fixture.sh
+execution:
+  max_turns: 40
+  timeout_seconds: 1500

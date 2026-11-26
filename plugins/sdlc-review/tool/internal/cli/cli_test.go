@@ -3,11 +3,13 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"sdlc/internal/gittest"
+	"sdlc/internal/openspectest"
 )
 
 // pluginRoot is resolved once, before any test changes directory.
@@ -48,6 +50,13 @@ func TestUsageErrorsExitTwo(t *testing.T) {
 		// These collectors always inspect the working tree.
 		{"collect", "checks", "--head", "HEAD"},
 		{"collect", "openspec", "--base", "main"},
+		{"review"},
+		{"review", "start"},
+		{"review", "prepare", "--reviewers", "correctness,style"},
+		{"review", "prepare", "extra"},
+		{"findings"},
+		{"findings", "validate"},
+		{"findings", "validate", "--bogus"},
 	} {
 		code, out, errOut := run(t, args...)
 		if code != 2 || out != "" || !strings.Contains(errOut, "Usage:") {
@@ -64,8 +73,16 @@ func TestHelp(t *testing.T) {
 }
 
 func TestVersionComesFromManifest(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(pluginRoot, ".claude-plugin", "plugin.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct{ Version string }
+	if err := json.Unmarshal(data, &manifest); err != nil || manifest.Version == "" {
+		t.Fatalf("plugin manifest has no version: %v", err)
+	}
 	code, out, errOut := run(t, "version")
-	if code != 0 || strings.TrimSpace(out) != "0.1.0" {
+	if code != 0 || strings.TrimSpace(out) != manifest.Version {
 		t.Errorf("exit %d, out %q, err %q", code, out, errOut)
 	}
 }
@@ -141,5 +158,77 @@ func TestInitEndToEnd(t *testing.T) {
 	}
 	if code, _, errOut = run(t, "init", "--repo", t.TempDir(), "--marketplace-repo", "o/r"); code != 1 || !strings.Contains(errOut, "not inside a git repository") {
 		t.Errorf("outside repo: exit %d err %q", code, errOut)
+	}
+}
+
+func reviewProject(t *testing.T) *gittest.Repo {
+	t.Helper()
+	r := gittest.New(t)
+	r.Write(".gitignore", ".review/\n")
+	r.Write("a.go", "package a\n")
+	r.Commit("base")
+	openspectest.Stub(t, "", "")
+	return r
+}
+
+func TestReviewPrepareNothingToReview(t *testing.T) {
+	r := reviewProject(t)
+	code, out, errOut := run(t, "review", "prepare", "--repo", r.Dir, "--skip-checks")
+	if code != 1 || out != "" || !strings.Contains(errOut, "nothing to review") {
+		t.Errorf("exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+}
+
+func TestReviewPrepareAndValidate(t *testing.T) {
+	r := reviewProject(t)
+	r.Write("a.go", "package a\n\nfunc A() {}\n")
+	code, out, errOut := run(t, "review", "prepare", "--repo", r.Dir, "--skip-checks", "--base", "main", "--reviewers", "security, correctness")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	var m struct {
+		RunDir    string `json:"runDir"`
+		RunID     string `json:"runId"`
+		Reviewers []struct{ Name, Output string }
+		Reference struct{ ReviewPolicy string }
+	}
+	if err := json.Unmarshal([]byte(out), &m); err != nil {
+		t.Fatal(err)
+	}
+	// Reviewers keep the fixed order, and reference documents are copied
+	// from the plugin directory into the run.
+	if len(m.Reviewers) != 2 || m.Reviewers[0].Name != "correctness" || m.Reviewers[1].Name != "security" {
+		t.Errorf("reviewers = %+v", m.Reviewers)
+	}
+	if m.Reference.ReviewPolicy != filepath.Join(m.RunDir, "reference", "review-policy.md") {
+		t.Errorf("review policy = %q", m.Reference.ReviewPolicy)
+	}
+
+	// One document valid, one missing.
+	doc := `{"schemaVersion":1,"reviewer":"correctness","runId":"` + m.RunID + `","status":"complete","summary":"Nothing.","findings":[],"couldNotVerify":[]}`
+	r.Write(".review/runs/"+m.RunID+"/findings/correctness.json", doc)
+	code, out, _ = run(t, "findings", "validate", "--run", m.RunDir)
+	if code != 1 || !strings.Contains(out, `"result": "missing"`) || !strings.Contains(out, `"result": "valid"`) {
+		t.Errorf("exit %d: %s", code, out)
+	}
+
+	// Unparseable: reported, and the other document is still checked.
+	r.Write(".review/runs/"+m.RunID+"/findings/security.json", "{not json")
+	code, out, _ = run(t, "findings", "validate", "--run", m.RunDir)
+	if code != 1 || !strings.Contains(out, "cannot be parsed") || !strings.Contains(out, `"result": "valid"`) {
+		t.Errorf("exit %d: %s", code, out)
+	}
+
+	r.Write(".review/runs/"+m.RunID+"/findings/security.json", strings.Replace(doc, "correctness", "security", 1))
+	code, out, _ = run(t, "findings", "validate", "--run", m.RunDir)
+	if code != 0 || !strings.Contains(out, `"valid": true`) {
+		t.Errorf("exit %d: %s", code, out)
+	}
+}
+
+func TestFindingsValidateNotARun(t *testing.T) {
+	code, out, errOut := run(t, "findings", "validate", "--run", t.TempDir())
+	if code != 1 || out != "" || !strings.Contains(errOut, "not a review run directory") {
+		t.Errorf("exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
 }

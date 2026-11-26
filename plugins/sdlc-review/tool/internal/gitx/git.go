@@ -8,17 +8,46 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // Worktree is the head value meaning "the working tree, including
 // uncommitted and untracked files".
 const Worktree = "WORKTREE"
 
+// appleGits are where the real git binary lives on macOS, behind the
+// /usr/bin/git shim.
+var appleGits = []string{
+	"/Library/Developer/CommandLineTools/usr/bin/git",
+	"/Applications/Xcode.app/Contents/Developer/usr/bin/git",
+}
+
+// binary returns the git to run. It is "git" from PATH unless that cannot
+// run at all. On macOS /usr/bin/git is a shim that looks the real binary
+// up through xcrun, which needs to write a cache; inside a sandbox that
+// write is refused and the shim reports that git is not installed. The
+// real binary runs fine there, so it is used directly in that case.
+var binary = sync.OnceValue(func() string {
+	if g := os.Getenv("SDLC_GIT"); g != "" {
+		return g
+	}
+	if runtime.GOOS != "darwin" || exec.Command("git", "--version").Run() == nil {
+		return "git"
+	}
+	for _, g := range appleGits {
+		if exec.Command(g, "--version").Run() == nil {
+			return g
+		}
+	}
+	return "git"
+})
+
 // Run executes git in dir and returns its standard output.
 func Run(dir string, args ...string) (string, error) {
-	cmd := exec.Command("git", args...)
+	cmd := exec.Command(binary(), args...)
 	cmd.Dir = dir
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb

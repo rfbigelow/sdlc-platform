@@ -13,7 +13,9 @@ import (
 
 	"sdlc/internal/collect"
 	"sdlc/internal/envelope"
+	"sdlc/internal/findings"
 	"sdlc/internal/gitx"
+	"sdlc/internal/review"
 	"sdlc/internal/scaffold"
 )
 
@@ -24,6 +26,8 @@ Commands:
   init                    Scaffold the review platform's footprint in a project
   collect <name>          Print one collector's facts as JSON
   collect all             Print every collector's facts as one JSON document
+  review prepare          Write the bundle for a review run and print its manifest
+  findings validate       Check the findings documents of a review run
 
 Collectors: diff, protected-paths, deps, checks, openspec
 
@@ -36,6 +40,17 @@ Options for collect:
   --change <id>           OpenSpec change ID (default: resolved from the branch)
   --skip <names>          With "all": comma-separated collectors to leave out
 
+Reviewers: decision-detector, conformance, correctness, security
+
+Options for review prepare:
+  --repo <dir>            Project directory (default: current directory)
+  --base <ref>            Compare against this ref (default: the default branch)
+  --reviewers <names>     Comma-separated reviewers to run (default: all)
+  --skip-checks           Do not run the project's build, test and lint commands
+
+Options for findings validate:
+  --run <dir>             The run directory that review prepare created
+
 Options for init:
   --repo <dir>            Project directory (default: current directory)
   --dry-run               Report what would change without writing anything
@@ -46,7 +61,8 @@ Options for init:
                           Record a GitHub repository as the marketplace source
   --ref <ref>             With --marketplace-repo: branch, tag or commit to pin
 
-Exit codes: 0 success (including skipped collectors), 1 error, 2 usage error.
+Exit codes: 0 success (including skipped collectors), 1 error (including
+nothing to review and an invalid run), 2 usage error.
 `
 
 // Run executes the command line and returns the process exit code.
@@ -74,6 +90,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return runInit(*repo, rest[1:], stdout, stderr)
 	case "collect":
 		return runCollect(*repo, rest[1:], stdout, stderr)
+	case "review":
+		return runReview(*repo, rest[1:], stdout, stderr)
+	case "findings":
+		return runFindings(rest[1:], stdout, stderr)
 	}
 	return usageError(stderr, fmt.Sprintf("unknown command %q", rest[0]))
 }
@@ -276,6 +296,96 @@ func runInit(globalRepo string, args []string, stdout, stderr io.Writer) int {
 	}
 	envelope.Write(stdout, report)
 	if report.Failed() {
+		return envelope.ExitError
+	}
+	return envelope.ExitOK
+}
+
+func runReview(globalRepo string, args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || args[0] != "prepare" {
+		return usageError(stderr, "review needs the subcommand \"prepare\"")
+	}
+	fs := flag.NewFlagSet("review prepare", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	repo := fs.String("repo", globalRepo, "")
+	base := fs.String("base", "", "")
+	reviewers := fs.String("reviewers", "", "")
+	skipChecks := fs.Bool("skip-checks", false, "")
+	if err := fs.Parse(args[1:]); err != nil {
+		return usageError(stderr, err.Error())
+	}
+	if fs.NArg() > 0 {
+		return usageError(stderr, fmt.Sprintf("unexpected argument %q", fs.Arg(0)))
+	}
+	var names []string
+	if *reviewers != "" {
+		chosen := map[string]bool{}
+		for _, n := range strings.Split(*reviewers, ",") {
+			n = strings.TrimSpace(n)
+			if !findings.Known(n) {
+				return usageError(stderr, fmt.Sprintf("--reviewers: unknown reviewer %q", n))
+			}
+			chosen[n] = true
+		}
+		// Keep the fixed order whatever order they were named in.
+		for _, n := range findings.Reviewers {
+			if chosen[n] {
+				names = append(names, n)
+			}
+		}
+	}
+	dir, err := projectDir(*repo)
+	if err == nil {
+		dir, err = gitx.TopLevel(dir)
+	}
+	var root string
+	if err == nil {
+		root, err = PluginRoot()
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "sdlc: %v\n", err)
+		return envelope.ExitError
+	}
+	m, err := review.Prepare(review.PrepareOptions{
+		Repo: dir, PluginRoot: root, Base: *base, Reviewers: names, SkipChecks: *skipChecks,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "sdlc: %v\n", err)
+		return envelope.ExitError
+	}
+	envelope.Write(stdout, m)
+	return envelope.ExitOK
+}
+
+func runFindings(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || args[0] != "validate" {
+		return usageError(stderr, "findings needs the subcommand \"validate\"")
+	}
+	fs := flag.NewFlagSet("findings validate", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.String("repo", "", "") // accepted for symmetry; the run records its repository
+	run := fs.String("run", "", "")
+	if err := fs.Parse(args[1:]); err != nil {
+		return usageError(stderr, err.Error())
+	}
+	if fs.NArg() > 0 {
+		return usageError(stderr, fmt.Sprintf("unexpected argument %q", fs.Arg(0)))
+	}
+	if *run == "" {
+		return usageError(stderr, "findings validate needs --run <dir>")
+	}
+	dir, err := absFromCaller(*run)
+	if err != nil {
+		fmt.Fprintf(stderr, "sdlc: %v\n", err)
+		return envelope.ExitError
+	}
+	rep, err := review.Validate(dir)
+	if err != nil {
+		fmt.Fprintf(stderr, "sdlc: %v\n", err)
+		return envelope.ExitError
+	}
+	envelope.Write(stdout, rep)
+	if !rep.Valid {
 		return envelope.ExitError
 	}
 	return envelope.ExitOK

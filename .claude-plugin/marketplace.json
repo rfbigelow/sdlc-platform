@@ -8,7 +8,7 @@
     {
       "name": "sdlc-review",
       "source": "./plugins/sdlc-review",
-      "description": "Review packets for agent-written changes: scripted fact collectors and project scaffolding."
+      "description": "Review packets for agent-written changes: project scaffolding, scripted fact collectors, and four reviewers whose findings are checked against the code."
     }
   ]
 }

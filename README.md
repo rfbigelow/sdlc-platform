@@ -29,6 +29,8 @@ claude plugin install sdlc-review@sdlc-platform --scope local
 
 Then, in a Claude Code session in that project, run `/sdlc-review:init-project --marketplace-dir /path/to/sdlc-platform` to scaffold its footprint. A directory source is always written to the project's git-ignored local settings.
 
+With a change in the working tree, `/sdlc-review:review` runs the reviewers on it. See the [plugin README](plugins/sdlc-review/README.md#reviewing-a-change).
+
 ## Validate and test
 
 ```sh
@@ -36,3 +38,5 @@ claude plugin validate --strict .
 claude plugin validate --strict plugins/sdlc-review
 (cd plugins/sdlc-review/tool && go vet ./... && go test ./...)
 ```
+
+The reviewers' eval cases make model calls and are run on demand; see [`plugins/sdlc-review/docs/review-runs.md`](plugins/sdlc-review/docs/review-runs.md#evals).

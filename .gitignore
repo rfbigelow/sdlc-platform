@@ -6,6 +6,9 @@
 # Local review packets
 .review/
 
+# Eval results
+/plugins/sdlc-review/evals/results/
+
 # Editors and OS
 .DS_Store
 .idea/
