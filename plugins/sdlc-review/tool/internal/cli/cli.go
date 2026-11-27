@@ -15,6 +15,7 @@ import (
 	"sdlc/internal/envelope"
 	"sdlc/internal/findings"
 	"sdlc/internal/gitx"
+	"sdlc/internal/packet"
 	"sdlc/internal/review"
 	"sdlc/internal/scaffold"
 )
@@ -28,6 +29,8 @@ Commands:
   collect all             Print every collector's facts as one JSON document
   review prepare          Write the bundle for a review run and print its manifest
   findings validate       Check the findings documents of a review run
+  packet render           Write the review packet of a validated run and print it
+  packet check [<commit>] Exit 0 when the commit (default HEAD) has a packet
 
 Collectors: diff, protected-paths, deps, checks, openspec
 
@@ -47,9 +50,17 @@ Options for review prepare:
   --base <ref>            Compare against this ref (default: the default branch)
   --reviewers <names>     Comma-separated reviewers to run (default: all)
   --skip-checks           Do not run the project's build, test and lint commands
+  --after <run>           Make this the next round after an earlier, validated
+                          run (its ID or directory); refused after round 3
 
 Options for findings validate:
   --run <dir>             The run directory that review prepare created
+
+Options for packet render:
+  --run <dir>             The run directory, after findings validate
+
+Options for packet check:
+  --repo <dir>            Project directory (default: current directory)
 
 Options for init:
   --repo <dir>            Project directory (default: current directory)
@@ -60,9 +71,12 @@ Options for init:
   --marketplace-repo <owner/repo>
                           Record a GitHub repository as the marketplace source
   --ref <ref>             With --marketplace-repo: branch, tag or commit to pin
+  --pre-push-hook         Also install a git pre-push hook that refuses a push
+                          whose branch tip has no review packet
 
 Exit codes: 0 success (including skipped collectors), 1 error (including
-nothing to review and an invalid run), 2 usage error.
+nothing to review, an invalid run, a refused round and a commit with no
+packet), 2 usage error.
 `
 
 // Run executes the command line and returns the process exit code.
@@ -94,6 +108,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return runReview(*repo, rest[1:], stdout, stderr)
 	case "findings":
 		return runFindings(rest[1:], stdout, stderr)
+	case "packet":
+		return runPacket(*repo, rest[1:], stdout, stderr)
 	}
 	return usageError(stderr, fmt.Sprintf("unknown command %q", rest[0]))
 }
@@ -241,6 +257,7 @@ func runInit(globalRepo string, args []string, stdout, stderr io.Writer) int {
 	mdir := fs.String("marketplace-dir", "", "")
 	mrepo := fs.String("marketplace-repo", "", "")
 	ref := fs.String("ref", "", "")
+	hook := fs.Bool("pre-push-hook", false, "")
 	if err := fs.Parse(args); err != nil {
 		return usageError(stderr, err.Error())
 	}
@@ -279,7 +296,7 @@ func runInit(globalRepo string, args []string, stdout, stderr io.Writer) int {
 	}
 	opts := scaffold.Options{
 		Repo: dir, TemplateDir: filepath.Join(root, "templates"), DryRun: *dryRun, Scope: *scope,
-		MarketplaceRepo: *mrepo, Ref: *ref,
+		MarketplaceRepo: *mrepo, Ref: *ref, PrePushHook: *hook,
 	}
 	if *mdir != "" {
 		abs, err := absFromCaller(*mdir)
@@ -311,6 +328,7 @@ func runReview(globalRepo string, args []string, stdout, stderr io.Writer) int {
 	base := fs.String("base", "", "")
 	reviewers := fs.String("reviewers", "", "")
 	skipChecks := fs.Bool("skip-checks", false, "")
+	after := fs.String("after", "", "")
 	if err := fs.Parse(args[1:]); err != nil {
 		return usageError(stderr, err.Error())
 	}
@@ -346,8 +364,19 @@ func runReview(globalRepo string, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "sdlc: %v\n", err)
 		return envelope.ExitError
 	}
+	afterDir := ""
+	if *after != "" {
+		// A bare run ID names a run of this project; anything else is a path.
+		afterDir = filepath.Join(dir, review.Dir, "runs", *after)
+		if strings.ContainsAny(*after, `/\`) || !isDir(afterDir) {
+			if afterDir, err = absFromCaller(*after); err != nil {
+				fmt.Fprintf(stderr, "sdlc: %v\n", err)
+				return envelope.ExitError
+			}
+		}
+	}
 	m, err := review.Prepare(review.PrepareOptions{
-		Repo: dir, PluginRoot: root, Base: *base, Reviewers: names, SkipChecks: *skipChecks,
+		Repo: dir, PluginRoot: root, Base: *base, Reviewers: names, SkipChecks: *skipChecks, After: afterDir,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "sdlc: %v\n", err)
@@ -355,6 +384,11 @@ func runReview(globalRepo string, args []string, stdout, stderr io.Writer) int {
 	}
 	envelope.Write(stdout, m)
 	return envelope.ExitOK
+}
+
+func isDir(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.IsDir()
 }
 
 func runFindings(args []string, stdout, stderr io.Writer) int {
@@ -388,5 +422,72 @@ func runFindings(args []string, stdout, stderr io.Writer) int {
 	if !rep.Valid {
 		return envelope.ExitError
 	}
+	return envelope.ExitOK
+}
+
+func runPacket(globalRepo string, args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || (args[0] != "render" && args[0] != "check") {
+		return usageError(stderr, "packet needs the subcommand \"render\" or \"check\"")
+	}
+	fs := flag.NewFlagSet("packet "+args[0], flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	repo := fs.String("repo", globalRepo, "")
+	run := fs.String("run", "", "")
+	if err := fs.Parse(args[1:]); err != nil {
+		return usageError(stderr, err.Error())
+	}
+	fail := func(err error) int {
+		fmt.Fprintf(stderr, "sdlc: %v\n", err)
+		return envelope.ExitError
+	}
+
+	if args[0] == "render" {
+		if fs.NArg() > 0 {
+			return usageError(stderr, fmt.Sprintf("unexpected argument %q", fs.Arg(0)))
+		}
+		if *run == "" {
+			return usageError(stderr, "packet render needs --run <dir>")
+		}
+		dir, err := absFromCaller(*run)
+		if err != nil {
+			return fail(err)
+		}
+		_, md, err := packet.Write(dir)
+		if err != nil {
+			return fail(fmt.Errorf("no packet was written: %w", err))
+		}
+		fmt.Fprint(stdout, md)
+		return envelope.ExitOK
+	}
+
+	if *run != "" {
+		return usageError(stderr, "--run does not apply to packet check")
+	}
+	if fs.NArg() > 1 {
+		return usageError(stderr, fmt.Sprintf("unexpected argument %q", fs.Arg(1)))
+	}
+	commit := "HEAD"
+	if fs.NArg() == 1 {
+		commit = fs.Arg(0)
+	}
+	dir, err := projectDir(*repo)
+	if err == nil {
+		dir, err = gitx.TopLevel(dir)
+	}
+	if err != nil {
+		return fail(err)
+	}
+	match, tree, err := packet.ForCommit(dir, commit)
+	if err != nil {
+		return fail(err)
+	}
+	name := commit
+	if out, err := gitx.Run(dir, "rev-parse", "--short", commit+"^{commit}"); err == nil {
+		name = strings.TrimSpace(out)
+	}
+	if match == nil {
+		return fail(fmt.Errorf("commit %s has no packet: no packet under %s/ was rendered for its tree (%.7s). Run /sdlc-review:packet on that state and commit it unchanged", name, review.Dir, tree))
+	}
+	fmt.Fprintf(stdout, "commit %s has a packet: %s (round %d, %s)\n", name, match.Path, match.Round, match.Outcome)
 	return envelope.ExitOK
 }

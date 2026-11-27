@@ -55,6 +55,32 @@ type Manifest struct {
 	Notes         []string `json:"notes"`
 
 	Fingerprint FingerprintRef `json:"fingerprint"`
+
+	// Round counts the reviews of this change that are linked to each
+	// other with --after: 1 for a first review, at most MaxRounds.
+	Round int `json:"round"`
+	// PreviousRun is the run this one was prepared after, or null.
+	PreviousRun *string `json:"previousRun"`
+	// TestsEditedSincePrevious lists the test files that differ from the
+	// state the previous round reviewed. It is null in round 1, and when
+	// it could not be computed; Notes says why in the second case.
+	TestsEditedSincePrevious []string `json:"testsEditedSincePrevious"`
+	// ReviewedTree is the git tree of the working tree as it was reviewed:
+	// the tree a commit of everything in it would have.
+	ReviewedTree string `json:"reviewedTree"`
+}
+
+// MaxRounds is the most reviews one change gets through --after: the
+// first, and one after each of two fix rounds.
+const MaxRounds = 3
+
+// RoundOf is a manifest's round, reading one written before rounds were
+// recorded as round 1.
+func (m *Manifest) RoundOf() int {
+	if m.Round < 1 {
+		return 1
+	}
+	return m.Round
 }
 
 // Range is the comparison a run reviews: the working tree against the

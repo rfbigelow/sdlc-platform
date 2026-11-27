@@ -2,7 +2,7 @@
 
 A Claude Code plugin for agent-driven code review. Agents review each change and produce a one-screen review packet; the owner approves decisions and blast radius instead of reading diffs. The design is in [`docs/design.md`](../../docs/design.md).
 
-This version provides project scaffolding, the scripted fact collectors, and the four core reviewers with their validated findings. The review packet, the verifier and CI come in later versions.
+This version provides project scaffolding, the scripted fact collectors, the four core reviewers with their validated findings, and the local review packet with its bounded fix loop. The verifier, the proposed tier and CI come in later versions.
 
 ## Requirements
 
@@ -23,7 +23,8 @@ claude plugin install sdlc-review@sdlc-platform --scope local
 
 | Component | Use |
 |---|---|
-| `/sdlc-review:init-project` | Scaffolds a project: plugin settings, `.sdlc/config.json`, `REVIEW.md`, a `.review/` gitignore entry |
+| `/sdlc-review:init-project` | Scaffolds a project: plugin settings, `.sdlc/config.json`, `REVIEW.md`, a `.review/` gitignore entry, the "done" section of `CLAUDE.md`, and with `--pre-push-hook` a git hook |
+| `/sdlc-review:packet` | Produces the local review packet for the current change, fixing important findings for at most two rounds. A session may run it on its own |
 | `/sdlc-review:review` | Runs the reviewers on the current change and reports their validated findings |
 | `agents/` | The four reviewers: `decision-detector`, `conformance`, `correctness`, `security` |
 | `reference/` | What every reviewer reads: the review policy, the findings format, and how to read OpenSpec |
@@ -31,9 +32,25 @@ claude plugin install sdlc-review@sdlc-platform --scope local
 | `sdlc collect <name>` | Prints one collector's facts as JSON: `diff`, `protected-paths`, `deps`, `checks`, `openspec`, or `all` |
 | `sdlc review prepare` | Writes the bundle for a review run under `.review/runs/<id>/` |
 | `sdlc findings validate` | Checks a run's findings documents against the repository |
+| `sdlc packet render` | Writes the packet of a validated run to `.review/packet.md` and prints it |
+| `sdlc packet check` | Exits 0 when a commit has a packet |
 | `evals/` | Seeded cases for `claude plugin eval` |
 
-Collector output is documented in [`docs/collectors.md`](docs/collectors.md), and review runs in [`docs/review-runs.md`](docs/review-runs.md).
+Collector output is documented in [`docs/collectors.md`](docs/collectors.md), review runs in [`docs/review-runs.md`](docs/review-runs.md), and the packet in [`docs/packet.md`](docs/packet.md).
+
+## Getting a packet
+
+With your change in the working tree:
+
+```
+/sdlc-review:packet
+```
+
+The decision detector and the conformance reviewer run (all four with `--full`), the tool validates what they wrote and renders `.review/packet.md`, and the session fixes important findings and reviews again, for at most two fix rounds. The packet is local and advisory: it tells you where to look and approves nothing.
+
+After `init-project`, the project's `CLAUDE.md` tells a session to do this before it reports a change complete, so a finished change arrives with a packet. Each round costs two model sessions, one on Opus, whether or not you typed anything. Delete the marked section of `CLAUDE.md` to turn that off.
+
+A session asks before running the skill the first time; allow `Skill(sdlc-review:packet)` in your settings to skip the question. `init-project --pre-push-hook` adds a git hook that refuses a push whose branch tip has no packet. See [`docs/packet.md`](docs/packet.md) for what a packet contains, how a commit is matched to one, and the limits of all this.
 
 ## Reviewing a change
 
@@ -53,7 +70,7 @@ What happens:
 4. The tool checks every document. Each finding must quote the code or spec it cites, and the quote must really be at that location. A reviewer whose document fails is retried once, then reported as failed.
 5. You get a short report: counts per reviewer, every undeclared decision, and each important finding. `.review/latest.json` holds the same report.
 
-Every run starts one model session per reviewer on your subscription: Opus for the decision detector, Sonnet for the other three. Nothing runs unless you invoke the skill.
+Every run starts one model session per reviewer on your subscription: Opus for the decision detector, Sonnet for the other three. This skill runs only when you invoke it.
 
 A reviewer could still write outside `.review/`, since Claude Code cannot limit a subagent's writes to one directory. The tool therefore fingerprints the working tree before the reviewers start and fails the run, naming the files, if a tracked or untracked file outside `.review/` changed, or if the facts, diff or reference documents inside the bundle did. That also means editing the project while a review is running invalidates the run. The check has limits: it does not cover files git ignores or anything outside the repository, and it cannot tell whether one reviewer altered another's findings document.
 
@@ -64,9 +81,11 @@ plugins/sdlc-review/scripts/sdlc --help
 plugins/sdlc-review/scripts/sdlc collect all --repo /path/to/project
 plugins/sdlc-review/scripts/sdlc review prepare --repo /path/to/project --skip-checks
 plugins/sdlc-review/scripts/sdlc findings validate --run /path/to/project/.review/runs/<id>
+plugins/sdlc-review/scripts/sdlc packet render --run /path/to/project/.review/runs/<id>
+plugins/sdlc-review/scripts/sdlc packet check --repo /path/to/project
 ```
 
-Exit codes: 0 success (including skipped collectors), 1 error (including nothing to review, and a run that is not valid), 2 usage error. A failing test run is a fact in the output, not an error.
+Exit codes: 0 success (including skipped collectors), 1 error (including nothing to review, a run that is not valid, a refused round, and a commit with no packet), 2 usage error. A failing test run is a fact in the output, not an error.
 
 ## Development
 

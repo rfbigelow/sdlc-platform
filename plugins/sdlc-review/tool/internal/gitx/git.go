@@ -3,6 +3,7 @@ package gitx
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Worktree is the head value meaning "the working tree, including
@@ -34,21 +36,40 @@ var binary = sync.OnceValue(func() string {
 	if g := os.Getenv("SDLC_GIT"); g != "" {
 		return g
 	}
-	if runtime.GOOS != "darwin" || exec.Command("git", "--version").Run() == nil {
+	if runtime.GOOS != "darwin" || runs("git") {
 		return "git"
 	}
 	for _, g := range appleGits {
-		if exec.Command(g, "--version").Run() == nil {
+		if runs(g) {
 			return g
 		}
 	}
 	return "git"
 })
 
+// runs reports whether a git binary answers "--version" promptly. The
+// limit matters: inside a sandbox the macOS shim has been seen to hang
+// instead of failing, which would stall every command for good.
+func runs(git string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, git, "--version")
+	cmd.WaitDelay = time.Second
+	return cmd.Run() == nil
+}
+
 // Run executes git in dir and returns its standard output.
 func Run(dir string, args ...string) (string, error) {
+	return RunEnv(dir, nil, args...)
+}
+
+// RunEnv is Run with extra environment variables, each "NAME=value".
+func RunEnv(dir string, env []string, args ...string) (string, error) {
 	cmd := exec.Command(binary(), args...)
 	cmd.Dir = dir
+	if len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
@@ -325,4 +346,61 @@ func ReadAt(repo string, r Range, path string, head bool) (data []byte, ok bool,
 		return nil, false, err
 	}
 	return []byte(out), true, nil
+}
+
+// WorktreeTree returns the ID of the git tree the working tree would have
+// if everything in it were committed now: tracked changes, deletions and
+// untracked files, without ignored files and without the top-level paths
+// in exclude. It works on a copy of the index at tmpIndex, which it
+// removes, so the real index, the working tree and every ref stay as they
+// were. The only trace is unreferenced objects in the object database.
+func WorktreeTree(repo, tmpIndex string, exclude ...string) (string, error) {
+	idx, err := Run(repo, "rev-parse", "--git-path", "index")
+	if err != nil {
+		return "", err
+	}
+	idx = strings.TrimSpace(idx)
+	if !filepath.IsAbs(idx) {
+		idx = filepath.Join(repo, idx)
+	}
+	defer os.Remove(tmpIndex)
+	defer os.Remove(tmpIndex + ".lock")
+	data, err := os.ReadFile(idx)
+	switch {
+	case err == nil:
+		if err := os.WriteFile(tmpIndex, data, 0o600); err != nil {
+			return "", err
+		}
+	case errors.Is(err, os.ErrNotExist):
+		// Nothing has ever been staged; git starts from an empty index.
+		os.Remove(tmpIndex)
+	default:
+		return "", err
+	}
+	env := []string{"GIT_INDEX_FILE=" + tmpIndex}
+	if _, err := RunEnv(repo, env, "add", "-A"); err != nil {
+		return "", err
+	}
+	// Taken back out of the copy, not left out with an exclude pathspec:
+	// git refuses a pathspec that names an ignored path.
+	if len(exclude) > 0 {
+		args := append([]string{"rm", "-r", "-q", "-f", "--cached", "--ignore-unmatch", "--"}, exclude...)
+		if _, err := RunEnv(repo, env, args...); err != nil {
+			return "", err
+		}
+	}
+	out, err := RunEnv(repo, env, "write-tree")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out), nil
+}
+
+// TreeOf returns the tree ID of a commit.
+func TreeOf(repo, rev string) (string, error) {
+	out, err := Run(repo, "rev-parse", "--verify", "--quiet", rev+"^{tree}")
+	if err != nil {
+		return "", fmt.Errorf("%q does not resolve to a commit", rev)
+	}
+	return strings.TrimSpace(out), nil
 }

@@ -11,9 +11,11 @@ import (
 	"time"
 
 	"sdlc/internal/collect"
+	"sdlc/internal/config"
 	"sdlc/internal/envelope"
 	"sdlc/internal/findings"
 	"sdlc/internal/gitx"
+	"sdlc/internal/glob"
 )
 
 // ErrNothingToReview means the working tree does not differ from the base.
@@ -26,13 +28,22 @@ type PrepareOptions struct {
 	Base       string   // "" means the default branch
 	Reviewers  []string // empty means all
 	SkipChecks bool
-	Now        time.Time     // zero means the current time
-	Timeout    time.Duration // overrides the configured check timeout when set
+	// After is the directory of the run this one is a re-review of, or ""
+	// for a first review.
+	After   string
+	Now     time.Time     // zero means the current time
+	Timeout time.Duration // overrides the configured check timeout when set
 }
 
 // Prepare writes a new run directory and returns its manifest. It creates
 // nothing when there is nothing to review.
 func Prepare(o PrepareOptions) (*Manifest, error) {
+	// The earlier run is checked before anything is written, so a refused
+	// round leaves no run directory behind.
+	prev, err := previous(o)
+	if err != nil {
+		return nil, err
+	}
 	rng, err := gitx.ResolveRange(o.Repo, o.Base, "")
 	if err != nil {
 		return nil, err
@@ -106,6 +117,10 @@ func Prepare(o PrepareOptions) (*Manifest, error) {
 		DiffPath: filepath.Join(runDir, DiffFile), ChangedFiles: changed,
 		OpenSpec: OpenSpec{LivingSpecs: []string{}},
 		Notes:    []string{},
+		Round:    1,
+	}
+	if prev != nil {
+		m.Round, m.PreviousRun = prev.RoundOf()+1, &prev.RunID
 	}
 	for _, n := range names {
 		m.Reviewers = append(m.Reviewers, Reviewer{Name: n, Output: filepath.Join(runDir, FindingsDir, n+".json")})
@@ -191,11 +206,83 @@ func Prepare(o PrepareOptions) (*Manifest, error) {
 	if err := writeJSON(filepath.Join(runDir, FingerprintFile), fp); err != nil {
 		return nil, err
 	}
+	// Taken last, with the fingerprint, so that both describe the tree
+	// the reviewers will read (the checks may have written files).
+	if m.ReviewedTree, err = gitx.WorktreeTree(o.Repo, filepath.Join(runDir, "index.tmp"), Dir); err != nil {
+		return nil, fmt.Errorf("cannot record the reviewed tree: %w", err)
+	}
+	if prev != nil {
+		edited, note := testsEdited(o.Repo, prev.ReviewedTree, m.ReviewedTree)
+		m.TestsEditedSincePrevious = edited
+		if note != "" {
+			m.Notes = append(m.Notes, note)
+		}
+	}
 	if err := writeJSON(filepath.Join(runDir, ManifestFile), m); err != nil {
 		return nil, err
 	}
 	ok = true
 	return m, nil
+}
+
+// ErrRoundCap means the change has had every review the fix loop allows.
+var ErrRoundCap = errors.New("fix-round cap reached (2 fix rounds); hand the change to the owner")
+
+// previous loads and checks the run named by After. It returns nil for a
+// first review.
+func previous(o PrepareOptions) (*Manifest, error) {
+	if o.After == "" {
+		return nil, nil
+	}
+	prev, err := LoadManifest(o.After)
+	if err != nil {
+		return nil, fmt.Errorf("--after: %w", err)
+	}
+	if !sameDir(prev.Repo, o.Repo) {
+		return nil, fmt.Errorf("--after: run %s belongs to another repository (%s)", prev.RunID, prev.Repo)
+	}
+	if !isFile(filepath.Join(o.After, ReportFile)) {
+		return nil, fmt.Errorf("--after: run %s has not been validated; run \"sdlc findings validate\" on it first", prev.RunID)
+	}
+	if prev.RoundOf() >= MaxRounds {
+		return nil, ErrRoundCap
+	}
+	return prev, nil
+}
+
+func sameDir(a, b string) bool {
+	if ra, err := filepath.EvalSymlinks(a); err == nil {
+		a = ra
+	}
+	if rb, err := filepath.EvalSymlinks(b); err == nil {
+		b = rb
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
+}
+
+// testsEdited lists the test files that differ between two reviewed
+// trees, sorted. It returns nil and a note when that cannot be computed.
+func testsEdited(repo, before, after string) ([]string, string) {
+	const prefix = "Tests edited since the previous round were not computed: "
+	cfg, err := config.Load(repo)
+	if err != nil || len(cfg.TestPatterns) == 0 {
+		return nil, prefix + "the project configures no test patterns."
+	}
+	if before == "" {
+		return nil, prefix + "the previous run recorded no reviewed tree."
+	}
+	out, err := gitx.Run(repo, "diff", "--name-only", "-z", "--no-renames", before, after)
+	if err != nil {
+		return nil, prefix + err.Error()
+	}
+	edited := []string{}
+	for _, p := range strings.Split(out, "\x00") {
+		if _, test := glob.First(cfg.TestPatterns, p); p != "" && test {
+			edited = append(edited, p)
+		}
+	}
+	sort.Strings(edited)
+	return edited, ""
 }
 
 func underReviewDir(p string) bool { return p == Dir || strings.HasPrefix(p, Dir+"/") }
