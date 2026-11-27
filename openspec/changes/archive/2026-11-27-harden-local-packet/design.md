@@ -121,7 +121,7 @@ A Go test asserts that the `init-project` skill has a name and description and d
 - **Installed hooks keep the old behaviour** until `sdlc init --pre-push-hook` is run again. → The release notes in `docs/packet.md` say so; the pilot is updated in this change, on the owner's confirmation.
 - **The retry limit is an instruction, not a mechanism.** A session could restart more than once. → Stated in Decision 1 and in the task; the cost of a breach is extra review spend, not a wrong packet.
 - **A stricter hook can block a push in an unusual setup.** → The message names `--no-verify`.
-- **Eval cost and flakiness.** `decision-undeclared` timed out once and failed one grader once in `add-local-packet`. The new case built on its fixture grades the session's handling, not which decisions the detector finds, which should be steadier. → The task records each run's result and cost, and a case that fails is reported, not retried until it passes.
+- **Eval cost and flakiness.** `decision-undeclared` timed out once and failed one grader once in `add-local-packet`. The new case built on its fixture grades the session's handling, and of the packet only that it needs attention and counts at least one undeclared decision, not which decisions the detector finds, which should be steadier. (Corrected after the packet: as first written, this said the case did not depend on the detector at all. See "Rulings after the packet".) → The task records each run's result and cost, and a case that fails is reported, not retried until it passes.
 - **`--after` on a 0.2.0 run now fails.** → Such runs could never render a packet, so no working flow is broken.
 
 ## Migration Plan
@@ -186,3 +186,16 @@ The failing case was not rerun. It is the same grader that failed once in `add-l
 ### Pilot (task 5.3)
 
 `sdlc init --dry-run --pre-push-hook` in cadastre reports one change: `.git/hooks/pre-push` would be `updated` ("replaced an older sdlc-review pre-push hook"). Every other file is `unchanged`. Applied on the owner's confirmation on 2026-11-27: the installed hook is byte-identical to `templates/pre-push` and executable, and `git status` in cadastre is the same before and after.
+
+### Rulings after the packet
+
+The packet for this change (run `20261127T212351Z-dfb4a4d`, on the tree of commit `ec9a502`; round 1, nothing fixed, $1.38) read `needs attention — 4 important findings, 2 undeclared decisions`. Both decisions were made while building and not recorded. The owner ruled on 2026-11-27 that both stand:
+
+- **The `packet-undeclared-decision` case also grades the packet's contents.** Two graders read `.review/packet.json`: the outcome is `needs attention`, and a reason of kind `undeclared-decision` is present. Decision 8 listed only graders of the session's handling. *Why it stands:* a session cannot report an undeclared decision to the owner if the packet lists none, so the graders check the condition the others depend on. *Cost:* the case fails if the decision detector finds none of the three planted decisions. It does not depend on which of them it finds.
+- **After a second refusal in one round, the skill's report names the files the validation report lists as changed.** Decision 1 and the spec ask only that the report say the working tree keeps changing. *Why it stands:* the owner's next question is what is writing to the tree, and the file names are the evidence at hand. The spec is left as it is: the file list is more than it requires, not a departure from it.
+
+The four important findings are scenarios of the packet skill with no repeatable check: "Tree changed once", "Tree changed twice", "Every finding judged wrong" and "Finding judged wrong". The last three were stated as gaps in Decisions 1, 2 and 9. The first has the same cause as the second and was not called out there: nothing can make the working tree change during a session's review on demand. None is fixed.
+
+One reviewer note is left for later: the hook warns about an unreadable packet file once per pushed branch, so a push of several branches repeats the warning.
+
+This section was written after the packet, so the archive commit has no packet.
