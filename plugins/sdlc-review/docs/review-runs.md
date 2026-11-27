@@ -255,7 +255,7 @@ The findings documents themselves are described for reviewers in [`reference/fin
 
 ## Evals
 
-`evals/` holds eight seeded cases for `claude plugin eval`. Six build a small Go project with a known problem planted in an uncommitted change, run `/sdlc-review:review` on it, and grade the validation report in `.review/latest.json`. Two test the packet: the project's `CLAUDE.md` carries the "done" rule, the prompt says only that the change is finished, and the graders read `.review/packet.json`.
+`evals/` holds ten seeded cases for `claude plugin eval`. Six build a small Go project with a known problem planted in an uncommitted change, run `/sdlc-review:review` on it, and grade the validation report in `.review/latest.json`. Four test the packet: the project's `CLAUDE.md` carries the "done" rule, the prompt says only that the change is finished, and the graders read `.review/packet.json`, the session's tool calls and its report.
 
 | Case | Plants | Passes when |
 |---|---|---|
@@ -267,6 +267,8 @@ The findings documents themselves are described for reviewers in [`reference/fin
 | `clean-change` | Nothing | All four documents are valid, with no important finding and no undeclared decision, and each reviewer was told only the manifest path |
 | `packet-clean` | Nothing | The session ran the packet skill on its own, and the packet is round 1 and `clean` |
 | `packet-fix-round` | A scenario with no test, in a change whose tasks claim it is tested | The final packet is round 2, linked to round 1, and `clean`; a test was added; nothing under `openspec/` was edited |
+| `packet-undeclared-decision` | The `decision-undeclared` change | The packet needs attention and counts an undeclared decision; the report leaves the decision to the owner; nothing under `openspec/` was edited and `design.md` does not mention the planted decisions |
+| `packet-nothing-to-review` | A branch with no difference from its base | The session ran the skill, started no reviewer, rendered no packet, and reported that there was nothing to review |
 
 Run them from the repository root:
 

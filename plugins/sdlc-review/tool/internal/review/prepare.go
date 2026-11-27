@@ -244,6 +244,9 @@ func previous(o PrepareOptions) (*Manifest, error) {
 	if !isFile(filepath.Join(o.After, ReportFile)) {
 		return nil, fmt.Errorf("--after: run %s has not been validated; run \"sdlc findings validate\" on it first", prev.RunID)
 	}
+	if prev.Round < 1 {
+		return nil, fmt.Errorf("--after: run %s records no round (it was prepared by an earlier version of the plugin); start a new review without --after", prev.RunID)
+	}
 	if prev.RoundOf() >= MaxRounds {
 		return nil, ErrRoundCap
 	}
@@ -265,7 +268,12 @@ func sameDir(a, b string) bool {
 func testsEdited(repo, before, after string) ([]string, string) {
 	const prefix = "Tests edited since the previous round were not computed: "
 	cfg, err := config.Load(repo)
-	if err != nil || len(cfg.TestPatterns) == 0 {
+	switch {
+	case errors.Is(err, config.ErrNotFound):
+		return nil, prefix + "the project configures no test patterns."
+	case err != nil:
+		return nil, prefix + fmt.Sprintf("the project's configuration (%s) could not be loaded: %v.", config.RelPath, err)
+	case len(cfg.TestPatterns) == 0:
 		return nil, prefix + "the project configures no test patterns."
 	}
 	if before == "" {
