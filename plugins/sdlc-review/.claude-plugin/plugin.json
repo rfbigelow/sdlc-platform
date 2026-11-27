@@ -1,6 +1,6 @@
 {
   "name": "sdlc-review",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Review packets for agent-written changes: project scaffolding, scripted fact collectors, four reviewers whose findings are checked against the code, and a local packet rendered from them.",
   "license": "MIT",
   "author": {

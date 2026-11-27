@@ -1,6 +1,7 @@
 package review
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"sdlc/internal/config"
 	"sdlc/internal/gittest"
 	"sdlc/internal/openspectest"
 )
@@ -149,6 +151,35 @@ func TestAfterRejectsARunThatCannotBeFollowed(t *testing.T) {
 	}
 }
 
+// A run prepared by plugin 0.2.0 records no round and no reviewed tree.
+// "packet render" refuses it, so a chain may not start from it either.
+func TestAfterRejectsARunThatRecordsNoRound(t *testing.T) {
+	r := project(t)
+	openspectest.Stub(t, r.Dir, "add-store")
+	old := validated(t, r, nil)
+	path := filepath.Join(old.RunDir, ManifestFile)
+	var m map[string]any
+	if err := json.Unmarshal([]byte(r.Read(filepath.Join(".review/runs", old.RunID, ManifestFile))), &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"round", "previousRun", "testsEditedSincePrevious", "reviewedTree"} {
+		delete(m, field)
+	}
+	data, _ := json.Marshal(m)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	n := runDirs(t, r)
+	_, err := Prepare(PrepareOptions{Repo: r.Dir, PluginRoot: pluginRoot, SkipChecks: true, After: old.RunDir})
+	if err == nil || !strings.Contains(err.Error(), "records no round") || !strings.Contains(err.Error(), "without --after") {
+		t.Errorf("err = %v", err)
+	}
+	if runDirs(t, r) != n {
+		t.Error("the rejected --after left a run directory")
+	}
+}
+
 func TestTestsEditedSincePreviousRound(t *testing.T) {
 	for name, tc := range map[string]struct {
 		edit func(r *gittest.Repo)
@@ -178,19 +209,61 @@ func TestTestsEditedSincePreviousRound(t *testing.T) {
 }
 
 func TestTestsEditedIsNullWithoutTestPatterns(t *testing.T) {
-	r := project(t)
-	r.Write(".sdlc/config.json", `{"schemaVersion":1}`)
-	openspectest.Stub(t, r.Dir, "add-store")
-	one := validated(t, r, nil)
-	r.Write("store/store_test.go", "package store\n\n// edited\n")
-	two := validated(t, r, one)
-	if two.TestsEditedSincePrevious != nil {
-		t.Errorf("tests edited = %v, want null", two.TestsEditedSincePrevious)
+	for name, config := range map[string]string{
+		"no patterns": `{"schemaVersion":1}`,
+		"no config":   "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := project(t)
+			if config == "" {
+				if err := os.Remove(filepath.Join(r.Dir, ".sdlc/config.json")); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				r.Write(".sdlc/config.json", config)
+			}
+			openspectest.Stub(t, r.Dir, "add-store")
+			one := validated(t, r, nil)
+			r.Write("store/store_test.go", "package store\n\n// edited\n")
+			two := validated(t, r, one)
+			if two.TestsEditedSincePrevious != nil {
+				t.Errorf("tests edited = %v, want null", two.TestsEditedSincePrevious)
+			}
+			notes := strings.Join(two.Notes, "\n")
+			if !strings.Contains(notes, "no test patterns") || strings.Contains(notes, "could not be loaded") {
+				t.Errorf("notes do not say why: %v", two.Notes)
+			}
+			if !strings.Contains(r.Read(filepath.Join(".review/runs", two.RunID, ManifestFile)), `"testsEditedSincePrevious": null`) {
+				t.Error("the manifest does not record null")
+			}
+		})
 	}
-	if !strings.Contains(strings.Join(two.Notes, "\n"), "no test patterns") {
-		t.Errorf("notes do not say why: %v", two.Notes)
+}
+
+// A config that is there and broken is a fault to report, not an absence
+// of test patterns.
+func TestTestsEditedNoteNamesAConfigThatCannotBeLoaded(t *testing.T) {
+	_, err := config.Parse([]byte(`{"schemaVersion":1,`))
+	if err == nil {
+		t.Fatal("the test's config is valid")
 	}
-	if !strings.Contains(r.Read(filepath.Join(".review/runs", two.RunID, ManifestFile)), `"testsEditedSincePrevious": null`) {
-		t.Error("the manifest does not record null")
+	repo := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repo, filepath.Dir(config.RelPath)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, config.RelPath), []byte(`{"schemaVersion":1,`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	edited, note := testsEdited(repo, "a", "b")
+	if edited != nil {
+		t.Errorf("tests edited = %v, want null", edited)
+	}
+	for _, want := range []string{"could not be loaded", config.RelPath, err.Error()} {
+		if !strings.Contains(note, want) {
+			t.Errorf("the note lacks %q: %s", want, note)
+		}
+	}
+	if strings.Contains(note, "no test patterns") {
+		t.Errorf("the note blames missing patterns: %s", note)
 	}
 }

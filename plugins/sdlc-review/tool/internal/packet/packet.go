@@ -55,6 +55,13 @@ type Packet struct {
 	PreviousRun   *string `json:"previousRun"`
 	// ReviewedTree is the git tree the packet was rendered for. A commit
 	// has this packet when its tree is the same.
+	//
+	// Installed pre-push hooks find a packet by the text this field is
+	// written as: "reviewedTree": "<tree>" on one line, one space after
+	// the colon. Hooks are copied into projects and are not updated with
+	// the plugin, so the name, and the indented encoding in JSON, are a
+	// contract (spec review-packet, "The reviewed tree is written in a
+	// fixed form").
 	ReviewedTree string `json:"reviewedTree"`
 	HeadCommit   string `json:"headCommit"`
 	Branch       string `json:"branch"`
@@ -679,25 +686,38 @@ type Match struct {
 	Outcome string
 }
 
+// Skipped is a packet.json that could not be read or parsed.
+type Skipped struct {
+	Path string // relative to the repository
+	Err  error
+}
+
 // ForCommit looks for a packet rendered for the tree of a commit. It
-// returns the newest one, the commit's tree, and nil when there is none.
-func ForCommit(repo, commit string) (match *Match, tree string, err error) {
+// returns the newest one, or nil when there is none, with the commit's
+// tree. Every packet.json is read, and the ones that could not be are
+// returned in path order: one damaged file neither hides a packet nor
+// goes unreported.
+func ForCommit(repo, commit string) (match *Match, tree string, skipped []Skipped, err error) {
 	tree, err = gitx.TreeOf(repo, commit)
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	paths, err := filepath.Glob(filepath.Join(repo, review.Dir, "runs", "*", JSONFile))
 	if err != nil {
-		return nil, tree, err
+		return nil, tree, nil, err
 	}
 	sort.Strings(paths)
-	for i := len(paths) - 1; i >= 0; i-- {
+	for _, path := range paths {
+		run := filepath.Join(review.Dir, "runs", filepath.Base(filepath.Dir(path)))
 		var p Packet
-		if readJSON(paths[i], &p) != nil || p.ReviewedTree != tree {
+		if err := readJSON(path, &p); err != nil {
+			skipped = append(skipped, Skipped{Path: filepath.ToSlash(filepath.Join(run, JSONFile)), Err: err})
 			continue
 		}
-		rel := filepath.ToSlash(filepath.Join(review.Dir, "runs", filepath.Base(filepath.Dir(paths[i])), MarkdownFile))
-		return &Match{RunID: p.RunID, Path: rel, Round: p.Round, Outcome: p.Outcome}, tree, nil
+		if p.ReviewedTree == tree {
+			// Run IDs sort by time, so the last match is the newest.
+			match = &Match{RunID: p.RunID, Path: filepath.ToSlash(filepath.Join(run, MarkdownFile)), Round: p.Round, Outcome: p.Outcome}
+		}
 	}
-	return nil, tree, nil
+	return match, tree, skipped, nil
 }

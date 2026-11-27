@@ -560,9 +560,20 @@ func TestPacketJSONCarriesTheIdentity(t *testing.T) {
 			t.Errorf("%s = %v, want %v", k, got[k], want)
 		}
 	}
-	// The pre-push hook finds a packet by this exact text.
-	if !strings.Contains(string(data), `"reviewedTree": "9f3c2abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"`) {
-		t.Error("reviewedTree is not written the way the hook looks for it")
+	// Installed pre-push hooks find a packet by this exact text, on a
+	// line of its own. Changing it breaks hooks already copied into
+	// projects.
+	lines := 0
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.Contains(line, "reviewedTree") {
+			lines++
+			if strings.TrimSpace(line) != `"reviewedTree": "9f3c2abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",` {
+				t.Errorf("reviewedTree is not written the way installed hooks look for it: %q", line)
+			}
+		}
+	}
+	if lines != 1 {
+		t.Errorf("%d lines mention reviewedTree, want 1", lines)
 	}
 	if p.Change == nil || p.Change.Dir != "openspec/changes/add-store" {
 		t.Errorf("change = %+v", p.Change)

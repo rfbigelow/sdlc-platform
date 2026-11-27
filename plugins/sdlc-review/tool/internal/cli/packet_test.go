@@ -229,12 +229,23 @@ func TestPacketRenderRefusesWhenTheTreeChangedDuringReview(t *testing.T) {
 // of standard input per ref being pushed.
 func push(t *testing.T, r *gittest.Repo, lines ...string) (code int, output string) {
 	t.Helper()
-	cmd := exec.Command("sh", filepath.Join(pluginRoot, "templates", "pre-push"), "origin", "git@example.com:o/r.git")
-	cmd.Dir = r.Dir
+	return pushIn(t, r.Dir, nil, lines...)
+}
+
+// pushIn runs the hook in dir, with env added to the environment.
+func pushIn(t *testing.T, dir string, env []string, lines ...string) (code int, output string) {
+	t.Helper()
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(sh, filepath.Join(pluginRoot, "templates", "pre-push"), "origin", "git@example.com:o/r.git")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), env...)
 	cmd.Stdin = strings.NewReader(strings.Join(lines, "\n") + "\n")
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
-	err := cmd.Run()
+	err = cmd.Run()
 	if ee, ok := err.(*exec.ExitError); ok {
 		return ee.ExitCode(), out.String()
 	} else if err != nil {
@@ -273,6 +284,10 @@ func TestPacketCheckAndThePrePushHookAgree(t *testing.T) {
 		if !strings.Contains(hookOut, want) {
 			t.Errorf("the hook's message lacks %q:\n%s", want, hookOut)
 		}
+	}
+	// With no runs there is no packet file to complain about.
+	if strings.Contains(hookOut, "packet.json") || strings.Contains(hookOut, "warning") {
+		t.Errorf("the hook reports a file where there are no runs:\n%s", hookOut)
 	}
 
 	// Reviewed, then committed unchanged.
@@ -327,6 +342,116 @@ func TestPacketCheckAndThePrePushHookAgree(t *testing.T) {
 
 	if code, _, errOut := run(t, "packet", "check", "--repo", r.Dir, "no-such-ref"); code != 1 || !strings.Contains(errOut, "does not resolve") {
 		t.Errorf("bad commit: exit %d: %s", code, errOut)
+	}
+}
+
+// A packet.json that cannot be read is reported and does not hide a
+// packet that can.
+func TestUnreadablePacketsAreWarnedAboutAndSkipped(t *testing.T) {
+	const bad = ".review/runs/00000000T000000Z-0000000/packet.json"
+	warned := func(s string) bool { return strings.Contains(s, "cannot read "+bad) }
+
+	// The only packet is damaged: no packet, and the file is named.
+	r := reviewProject(t)
+	r.Write(bad, "{")
+	code, out, errOut := run(t, "packet", "check", "--repo", r.Dir)
+	if code != 1 || !strings.Contains(errOut, "has no packet") || !warned(errOut) || !strings.Contains(errOut, "warning: ") {
+		t.Errorf("only packet unreadable: exit %d\n%s%s", code, out, errOut)
+	}
+
+	// Another run's packet matches: the check passes and still warns.
+	r.Write("a.go", "package a\n\nfunc A() {}\n")
+	_, dir := reviewed(t, r, "")
+	if code, _, errOut := run(t, "packet", "render", "--run", dir); code != 0 {
+		t.Fatalf("render: %s", errOut)
+	}
+	r.Commit("reviewed state")
+	code, out, errOut = run(t, "packet", "check", "--repo", r.Dir)
+	if code != 0 || !strings.Contains(out, "has a packet") || !warned(errOut) {
+		t.Errorf("one unreadable, another matches: exit %d\n%s%s", code, out, errOut)
+	}
+
+	// The hook cannot parse JSON; for it, unreadable means it may not
+	// read the file. A file it can read and that does not match is quiet.
+	tip := branchPush(r.Git("rev-parse", "HEAD"))
+	if code, out := push(t, r, tip); code != 0 || out != "" {
+		t.Errorf("hook with a damaged, readable packet: exit %d: %s", code, out)
+	}
+	path := filepath.Join(r.Dir, bad)
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(path, 0o644)
+	if _, err := os.ReadFile(path); err == nil {
+		t.Skip("this user can read a file with no permissions")
+	}
+	if code, out := push(t, r, tip); code != 0 || !warned(out) || !strings.Contains(out, "warning") {
+		t.Errorf("hook, one unreadable and another matches: exit %d: %s", code, out)
+	}
+	if code, _, errOut := run(t, "packet", "check", "--repo", r.Dir); code != 0 || !warned(errOut) {
+		t.Errorf("packet check, file without permissions: exit %d: %s", code, errOut)
+	}
+	// Unreadable and nothing else matching: refused, and still named.
+	r.Write("a.go", "package a\n\nfunc A() {}\n\nfunc Late() {}\n")
+	r.Commit("changed after review")
+	if code, out := push(t, r, branchPush(r.Git("rev-parse", "HEAD"))); code != 1 || !warned(out) || !strings.Contains(out, "has no review packet") {
+		t.Errorf("hook, unreadable and no match: exit %d: %s", code, out)
+	}
+}
+
+// When the hook cannot tell whether a commit has a packet, it refuses.
+func TestHookRefusesWhenItCannotDecide(t *testing.T) {
+	// Outside any repository there is no top level to look under.
+	outside := t.TempDir()
+	code, out := pushIn(t, outside, []string{"GIT_CEILING_DIRECTORIES=" + filepath.Dir(outside)}, branchPush(strings.Repeat("1", 40)))
+	if code != 1 {
+		t.Errorf("no repository: hook exit %d, want 1", code)
+	}
+	for _, want := range []string{"cannot find the repository", "the push was refused", "git push --no-verify"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no repository: the message lacks %q:\n%s", want, out)
+		}
+	}
+
+	// A commit git cannot resolve.
+	r := reviewProject(t)
+	missing := strings.Repeat("1", 40)
+	code, out = push(t, r, branchPush(missing))
+	if code != 1 || !strings.Contains(out, "cannot read commit "+missing) || !strings.Contains(out, "git push --no-verify") {
+		t.Errorf("unreadable commit: hook exit %d: %s", code, out)
+	}
+}
+
+// The hook is copied into projects that may have neither the plugin nor
+// Go, so it may use nothing beyond sh, git and grep.
+func TestHookNeedsOnlyShGitAndGrep(t *testing.T) {
+	bin := t.TempDir()
+	for _, tool := range []string{"git", "grep"} {
+		path, err := exec.LookPath(tool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(path, filepath.Join(bin, tool)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := reviewProject(t)
+	r.Write("a.go", "package a\n\nfunc A() {}\n")
+	_, dir := reviewed(t, r, "")
+	if code, _, errOut := run(t, "packet", "render", "--run", dir); code != 0 {
+		t.Fatalf("render: %s", errOut)
+	}
+	reviewedTip := r.Commit("reviewed state")
+	r.Write("a.go", "package a\n")
+	late := r.Commit("changed after review")
+
+	env := []string{"PATH=" + bin}
+	if code, out := pushIn(t, r.Dir, env, branchPush(reviewedTip)); code != 0 || out != "" {
+		t.Errorf("tip with a packet: exit %d: %s", code, out)
+	}
+	code, out := pushIn(t, r.Dir, env, branchPush(late))
+	if code != 1 || strings.Contains(out, "not found") || !strings.Contains(out, "git push --no-verify") {
+		t.Errorf("tip without a packet: exit %d: %s", code, out)
 	}
 }
 

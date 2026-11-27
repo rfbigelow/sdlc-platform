@@ -69,7 +69,7 @@ Arguments: `$ARGUMENTS`
    ${CLAUDE_PLUGIN_ROOT}/scripts/sdlc packet render --run <runDir>
    ```
 
-   It prints the packet and writes it to `<runDir>/packet.md` and `.review/packet.md` (with `packet.json` beside each). If it refuses because the working tree changed during the review, start again at step 1 with the same `--after` as this round, without editing anything.
+   It prints the packet and writes it to `<runDir>/packet.md` and `.review/packet.md` (with `packet.json` beside each). If it refuses because the working tree changed during the review, start again at step 1 with the same `--after` as this round, without editing anything. Do this once per round. If it refuses a second time for the same reason, something keeps writing to the working tree: do not review again, and go to step 6 with no packet for this round.
 
 5. **Fix, then review again.** Read the packet's **Outcome** line and its **Findings (Important)** section.
 
@@ -86,6 +86,7 @@ Arguments: `$ARGUMENTS`
    - every decision the packet lists as not declared: what it is and where. Say that the owner decides whether it stands and where it is recorded;
    - each important finding still in the final packet, and for any you disagree with, why;
    - if round 3 still has important findings: that the fix-round cap is reached and the change is handed to the owner as it is;
+   - if the packet was refused twice in one round because the working tree changed: that no packet was rendered for that round, that the working tree keeps changing during review, and which files the validation report names as changed;
    - anything under **Couldn't verify** that is more than the standing notes (a failed reviewer, a failed collector).
 
    The packet is for the working tree as it stood when it was rendered. Committing that state unchanged keeps the packet valid for the commit; any later edit needs a new packet.

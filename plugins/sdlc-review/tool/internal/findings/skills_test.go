@@ -58,3 +58,43 @@ func TestOnlyThePacketSkillIsModelInvocable(t *testing.T) {
 		}
 	}
 }
+
+// Every skill is a command its user can type. No test can ask a session
+// which commands it has; the frontmatter is what decides it. A skill with
+// user-invocable set to false, or with no description, would still load.
+func TestEverySkillIsACommandTheUserCanRun(t *testing.T) {
+	for _, name := range []string{"init-project", "review", "packet"} {
+		fm := skillFrontmatter(t, name)
+		if fm["description"] == "" {
+			t.Errorf("%s: no description", name)
+		}
+		if v, set := fm["user-invocable"]; set && v != "true" {
+			t.Errorf("%s: user-invocable is %q; the skill would not be listed as a command", name, v)
+		}
+	}
+}
+
+func skillBody(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile("../../../skills/" + name + "/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// The limit on restarting a round whose tree changed is an instruction:
+// the tool keeps no count of refused attempts. This checks that the
+// instruction is there, not that a session obeys it.
+func TestPacketSkillLimitsRestartsAfterAChangedTree(t *testing.T) {
+	body := skillBody(t, "packet")
+	for _, want := range []string{
+		"Do this once per round.",
+		"If it refuses a second time for the same reason",
+		"no packet was rendered for that round",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the packet skill does not say %q", want)
+		}
+	}
+}

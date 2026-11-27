@@ -477,9 +477,12 @@ func runPacket(globalRepo string, args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	match, tree, err := packet.ForCommit(dir, commit)
+	match, tree, skipped, err := packet.ForCommit(dir, commit)
 	if err != nil {
 		return fail(err)
+	}
+	for _, s := range skipped {
+		fmt.Fprintf(stderr, "warning: cannot read %s: %v\n", s.Path, s.Err)
 	}
 	name := commit
 	if out, err := gitx.Run(dir, "rev-parse", "--short", commit+"^{commit}"); err == nil {

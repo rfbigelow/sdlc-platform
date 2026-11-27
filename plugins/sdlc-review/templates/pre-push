@@ -8,11 +8,38 @@
 # .review/ was rendered for, so committing the reviewed state unchanged
 # keeps the packet, and any later change to the content does not.
 #
-# It checks that a packet exists, not what the packet says. It needs only
-# sh, git and grep.
+# It checks that a packet exists, not what the packet says. When it cannot
+# tell, it refuses. It needs only sh, git and grep.
 
-top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+bypass='  To push without a packet: git push --no-verify'
+
+top=$(git rev-parse --show-toplevel 2>/dev/null) || {
+	echo "sdlc-review: cannot find the repository's top level, so pushed commits cannot be checked for a review packet." >&2
+	echo "sdlc-review: the push was refused." >&2
+	echo "$bypass" >&2
+	exit 1
+}
 missing=0
+
+# has_packet succeeds when a packet was rendered for the tree $1. It reads
+# every packet file, so that one it cannot read is reported and does not
+# hide another.
+has_packet() {
+	found=1
+	for packet in "$top"/.review/runs/*/packet.json; do
+		# With no runs the pattern stays as it is and names no file.
+		[ -e "$packet" ] || continue
+		if [ ! -r "$packet" ]; then
+			echo "sdlc-review: warning: cannot read ${packet#"$top"/}" >&2
+			continue
+		fi
+		# The text is the form "sdlc packet render" writes the tree in.
+		if grep -q -F "\"reviewedTree\": \"$1\"" "$packet"; then
+			found=0
+		fi
+	done
+	return $found
+}
 
 while read -r local_ref local_sha remote_ref remote_sha; do
 	# Only branches are checked: not tags, notes or other refs.
@@ -30,7 +57,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
 		missing=1
 		continue
 	}
-	if grep -q -s -F "\"reviewedTree\": \"$tree\"" "$top"/.review/runs/*/packet.json; then
+	if has_packet "$tree"; then
 		continue
 	fi
 	echo "sdlc-review: commit $(git rev-parse --short "$local_sha") (${remote_ref#refs/heads/}) has no review packet." >&2
@@ -38,13 +65,11 @@ while read -r local_ref local_sha remote_ref remote_sha; do
 done
 
 if [ "$missing" -ne 0 ]; then
-	cat >&2 <<'MSG'
-sdlc-review: the push was refused.
-  A packet is made by running /sdlc-review:packet on the working tree, then
-  committing that state unchanged. Anything committed after the review needs
-  a new packet.
-  To push without one: git push --no-verify
-MSG
+	echo "sdlc-review: the push was refused." >&2
+	echo "  A packet is made by running /sdlc-review:packet on the working tree, then" >&2
+	echo "  committing that state unchanged. Anything committed after the review needs" >&2
+	echo "  a new packet." >&2
+	echo "$bypass" >&2
 	exit 1
 fi
 exit 0

@@ -1,0 +1,6 @@
+---
+type: tool_used
+tool: Skill
+input_match: 'sdlc-review:packet'
+min: 1
+---
