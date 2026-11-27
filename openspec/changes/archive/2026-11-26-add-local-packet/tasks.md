@@ -11,7 +11,7 @@
 - [x] 2.1 Record `reviewedTree` in the manifest using the method from 1.3; verify fixture tests that it equals the tree of a later unchanged commit, differs after an edit, and leaves staged and unstaged changes as they were
 - [x] 2.2 Implement `review prepare --after <run>` recording `round` and `previousRun`, accepting a run ID or directory and rejecting a run from another repository or without a report; verify CLI tests for rounds 1, 2 and 3 and for each rejection, with no run directory left behind
 - [x] 2.3 Refuse a round after the third with exit 1 and the cap message; verify a test
-- [x] 2.4 Record `testsEditedSincePrevious` from the two fingerprints and the project's test patterns; verify tests for a test file edited, added and deleted between rounds, for only code edited, and for no test patterns configured
+- [x] 2.4 Record `testsEditedSincePrevious` from the two runs' reviewed trees and the project's test patterns; verify tests for a test file edited, added and deleted between rounds, for only code edited, and for no test patterns configured
 
 ## 3. Packet rendering
 

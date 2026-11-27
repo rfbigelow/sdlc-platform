@@ -330,6 +330,8 @@ Additive. Projects on `0.2.0` gain the skill and commands on updating to `0.3.0`
 
 For the pilot: re-run `/sdlc-review:init-project --pre-push-hook` in cadastre, read the dry run, and confirm.
 
+*Done (task 7.2):* the owner read the dry run and asked for it to be applied. `sdlc init --pre-push-hook` was run in cadastre on 2026-11-26. `CLAUDE.md` gained only the marked section (6 lines), and `.git/hooks/pre-push` is installed. Those changes are in cadastre's working tree and are not committed there. This paragraph and the wording of task 2.4 (reviewed trees, not fingerprints) were corrected after the second packet, which reported both as stale; the archive commit therefore has no packet.
+
 ## Open Questions
 
 - **Should `init` add `Skill(sdlc-review:packet)` to the project's permission rules?** Without it an interactive session asks before the first packet and a headless one is refused (spike 1.1). Writing an allow rule into a project's settings is a larger step than this change proposed, so it is not done; the documentation says how to add it.
