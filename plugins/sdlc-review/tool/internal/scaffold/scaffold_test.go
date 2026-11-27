@@ -63,7 +63,7 @@ func TestTemplatesAreUsable(t *testing.T) {
 func TestFreshProject(t *testing.T) {
 	r := gittest.New(t)
 	rep := mustInit(t, opts(t, r))
-	want := []string{".claude/settings.json", ".sdlc/config.json", "REVIEW.md", ".gitignore"}
+	want := []string{".claude/settings.json", ".sdlc/config.json", "REVIEW.md", ".gitignore", "CLAUDE.md"}
 	got := actions(rep)
 	for _, p := range want {
 		if got[p] != Created {
@@ -73,7 +73,7 @@ func TestFreshProject(t *testing.T) {
 			t.Errorf("%s was not written", p)
 		}
 	}
-	if rep.Failed() || len(rep.Files) != 4 {
+	if rep.Failed() || len(rep.Files) != 5 {
 		t.Errorf("report = %+v", rep)
 	}
 	if !strings.Contains(r.Read(".gitignore"), ".review/") {

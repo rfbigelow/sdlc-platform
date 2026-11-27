@@ -39,6 +39,10 @@ type Options struct {
 	MarketplaceDir  string // absolute path to a local marketplace
 	MarketplaceRepo string // GitHub owner/repo
 	Ref             string // optional pin for MarketplaceRepo
+
+	// PrePushHook asks for the git pre-push hook. It changes how the
+	// owner's own pushes behave, so it is never installed by default.
+	PrePushHook bool
 }
 
 // Action is what happened, or would happen, to one footprint file.
@@ -105,6 +109,14 @@ func Init(o Options) (Report, error) {
 	r.Notes = append(r.Notes, cfgNotes...)
 	r.Files = append(r.Files, o.copyTemplate("REVIEW.md", "REVIEW.md"))
 	r.Files = append(r.Files, o.gitignore())
+	rule := o.doneRule()
+	r.Files = append(r.Files, rule)
+	if rule.Action == Created || rule.Action == Updated {
+		r.Notes = append(r.Notes, "CLAUDE.md now tells a session to run /sdlc-review:packet before reporting a change complete. A session asks before it runs the skill; to let it run without asking, add \"Skill("+Plugin+":packet)\" to permissions.allow in your Claude Code settings.")
+	}
+	if o.PrePushHook {
+		r.Files = append(r.Files, o.prePushHook())
+	}
 
 	if st, err := os.Stat(filepath.Join(top, "openspec")); err == nil && st.IsDir() {
 		r.OpenSpec.Present = true
@@ -409,4 +421,123 @@ func (o Options) gitignore() FileReport {
 		return FileReport{Path: rel, Action: Updated, Reason: "added " + strings.Join(added, " and ")}
 	}
 	return FileReport{Path: rel, Action: Created}
+}
+
+const (
+	claudeFile = "CLAUDE.md"
+	// The "done" rule lives between these markers. Everything outside
+	// them belongs to the owner and is never changed.
+	ruleStart = "<!-- sdlc-review:done-rule:start -->"
+	ruleEnd   = "<!-- sdlc-review:done-rule:end -->"
+)
+
+// doneRule adds the marked "done" section to CLAUDE.md, or replaces the
+// text between its markers when that differs from the template.
+func (o Options) doneRule() FileReport {
+	tmpl, err := os.ReadFile(filepath.Join(o.TemplateDir, "done-rule.md"))
+	if err != nil {
+		return skipped(claudeFile, fmt.Errorf("template: %v", err))
+	}
+	section := ruleStart + "\n" + strings.TrimSpace(string(tmpl)) + "\n" + ruleEnd
+	data, exists, err := o.read(claudeFile)
+	if err != nil {
+		return skipped(claudeFile, err)
+	}
+	if !exists {
+		if err := o.write(claudeFile, []byte(section+"\n")); err != nil {
+			return skipped(claudeFile, err)
+		}
+		return FileReport{Path: claudeFile, Action: Created, Reason: "holds only the sdlc-review \"done\" section"}
+	}
+	text := string(data)
+	starts, ends := strings.Count(text, ruleStart), strings.Count(text, ruleEnd)
+	i, j := strings.Index(text, ruleStart), strings.Index(text, ruleEnd)
+	var out string
+	var reason string
+	switch {
+	case starts == 0 && ends == 0:
+		out = text
+		if out != "" && !strings.HasSuffix(out, "\n") {
+			out += "\n"
+		}
+		if out != "" {
+			out += "\n"
+		}
+		out += section + "\n"
+		reason = "appended the sdlc-review \"done\" section; nothing else was changed"
+	case starts == 1 && ends == 1 && i < j:
+		if text[i:j+len(ruleEnd)] == section {
+			return FileReport{Path: claudeFile, Action: Unchanged}
+		}
+		out = text[:i] + section + text[j+len(ruleEnd):]
+		reason = "replaced the outdated sdlc-review \"done\" section; nothing else was changed"
+	default:
+		// A lone or repeated marker means the section was edited by
+		// hand; guessing where it ends could delete the owner's text.
+		return skipped(claudeFile, fmt.Errorf("the sdlc-review markers are not one start followed by one end (found %d start, %d end); fix or remove them by hand, left untouched", starts, ends))
+	}
+	if err := o.write(claudeFile, []byte(out)); err != nil {
+		return skipped(claudeFile, err)
+	}
+	return FileReport{Path: claudeFile, Action: Updated, Reason: reason}
+}
+
+// hookMarker is the line that marks a pre-push hook as written by this
+// tool. Only a hook that carries it is ever replaced.
+const hookMarker = "# sdlc-review:pre-push"
+
+// prePushHook installs the pre-push hook where git reads hooks from.
+func (o Options) prePushHook() FileReport {
+	rel := ".git/hooks/pre-push"
+	out, err := gitx.Run(o.Repo, "rev-parse", "--git-path", "hooks")
+	if err != nil {
+		return skipped(rel, err)
+	}
+	// Relative to the repository unless core.hooksPath or a worktree
+	// puts the hooks elsewhere.
+	rel = filepath.ToSlash(filepath.Join(strings.TrimSpace(out), "pre-push"))
+	full := rel
+	if !filepath.IsAbs(full) {
+		full = filepath.Join(o.Repo, filepath.FromSlash(rel))
+	}
+	tmpl, err := os.ReadFile(filepath.Join(o.TemplateDir, "pre-push"))
+	if err != nil {
+		return skipped(rel, fmt.Errorf("template: %v", err))
+	}
+	if !bytes.Contains(tmpl, []byte(hookMarker)) {
+		return skipped(rel, errors.New("template: the hook template has lost its marker line"))
+	}
+	action := Created
+	existing, err := os.ReadFile(full)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return skipped(rel, err)
+	case !bytes.Contains(existing, []byte(hookMarker)):
+		return skipped(rel, errors.New("not installed: a pre-push hook that sdlc-review did not write is already there, and it was left untouched. To have both, call the check from that hook yourself; the script is templates/pre-push in the plugin"))
+	case bytes.Equal(existing, tmpl):
+		// The content is right; make sure git can run it.
+		if info, err := os.Stat(full); err == nil && info.Mode()&0o111 != 0 {
+			return FileReport{Path: rel, Action: Unchanged}
+		}
+		action = Updated
+	default:
+		action = Updated
+	}
+	if !o.DryRun {
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			return skipped(rel, err)
+		}
+		if err := os.WriteFile(full, tmpl, 0o755); err != nil {
+			return skipped(rel, err)
+		}
+		if err := os.Chmod(full, 0o755); err != nil {
+			return skipped(rel, err)
+		}
+	}
+	reason := "git pre-push hook: refuses a push whose branch tip has no review packet (bypass with git push --no-verify)"
+	if action == Updated {
+		reason = "replaced an older sdlc-review pre-push hook"
+	}
+	return FileReport{Path: rel, Action: action, Reason: reason}
 }

@@ -1,7 +1,7 @@
 ---
 name: init-project
-description: Scaffold the sdlc-review footprint in the current project (plugin settings, .sdlc/config.json, REVIEW.md, .gitignore entry). Run once per project.
-argument-hint: "[--marketplace-dir <path> | --marketplace-repo <owner/repo> [--ref <tag>]] [--scope project|local]"
+description: Scaffold the sdlc-review footprint in the current project (plugin settings, .sdlc/config.json, REVIEW.md, .gitignore entry, the "done" section of CLAUDE.md, and on request a git pre-push hook). Run once per project, and again after a plugin update.
+argument-hint: "[--marketplace-dir <path> | --marketplace-repo <owner/repo> [--ref <tag>]] [--scope project|local] [--pre-push-hook]"
 disable-model-invocation: true
 allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/sdlc *)
 ---
@@ -20,13 +20,17 @@ Arguments from the user: `$ARGUMENTS`
 
    If the arguments do not say which, ask the user. Do not guess a repository name.
 
-2. **Dry run.** Run:
+2. **Dry run.** Pass `--pre-push-hook` through only if the user gave it; never add it yourself. Run:
 
    ```
-   ${CLAUDE_PLUGIN_ROOT}/scripts/sdlc init --dry-run <source flags>
+   ${CLAUDE_PLUGIN_ROOT}/scripts/sdlc init --dry-run <source flags> [--pre-push-hook]
    ```
 
-   Show the user the planned action for each file (`created`, `updated`, `unchanged`, `skipped`) and every entry in `notes`. If the command exits with a usage error, fix the flags and retry.
+   Show the user the planned action for each file (`created`, `updated`, `unchanged`, `skipped`) with its `reason`, and every entry in `notes`. If the command exits with a usage error, fix the flags and retry.
+
+   Point out two entries in particular, because they change how the project behaves and not only what files it holds:
+   - `CLAUDE.md`: the tool adds one marked section telling a session to run `/sdlc-review:packet` before reporting a change complete. It touches nothing outside its own markers. From then on, finishing a change runs reviewers, which costs model usage each time.
+   - the `pre-push` hook, when requested: git will refuse a push whose branch tip has no review packet, until `git push --no-verify` is used.
 
 3. **Confirm, then apply.** Ask the user to confirm. On yes, run the same command without `--dry-run`.
 
@@ -41,4 +45,5 @@ Arguments from the user: `$ARGUMENTS`
 
 - If any file is reported as `skipped`, the tool exits non-zero. Report the reason exactly and stop; do not repair the file yourself.
 - Never overwrite `.sdlc/config.json` or `REVIEW.md`. The tool leaves existing ones alone, and so should you.
+- Never edit `CLAUDE.md` or a git hook yourself. If the tool reports broken markers in `CLAUDE.md` or a pre-push hook it did not write, report that and leave the file as it is.
 - Do not run `openspec init`. If the report says OpenSpec is missing, say so and leave the decision to the user.

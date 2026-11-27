@@ -35,6 +35,7 @@ Writes a new run directory and prints its manifest. It reviews the working tree,
 | `--base <ref>` | Compare against this ref |
 | `--reviewers <a,b>` | Run only these reviewers: `decision-detector`, `conformance`, `correctness`, `security`. Default: all four |
 | `--skip-checks` | Do not run the project's build, test and lint commands. Reviewers then cannot cite test results |
+| `--after <run>` | Make this the next round after an earlier, validated run, named by ID or directory. Refused after round 3. See [packet.md](packet.md#rounds) |
 
 Exit codes: 0 with the manifest on standard output; 1 with a message on standard error when there is nothing to review or the bundle cannot be built, in which case no run directory is left behind; 2 for a usage error such as an unknown reviewer.
 
@@ -143,9 +144,15 @@ The examples in this document are real output from a small demo project, with it
   "fingerprint": {
     "head": "0120db4304c0f273e47ab32360b222c339019ead",
     "hash": "cd362b7a71289eff84380496163bbe8a6822b7bc1af59abbca9d9fd061d88c3a"
-  }
+  },
+  "round": 1,
+  "previousRun": null,
+  "testsEditedSincePrevious": null,
+  "reviewedTree": "946c6762d64ee939d29f0e8bef5967a3d488c9a2"
 }
 ```
+
+The last four fields record the run's place in a chain of fix rounds and the git tree it reviewed. They are described in [packet.md](packet.md#rounds).
 
 ## findings validate
 
@@ -248,7 +255,7 @@ The findings documents themselves are described for reviewers in [`reference/fin
 
 ## Evals
 
-`evals/` holds six seeded cases for `claude plugin eval`. Each builds a small Go project with a known problem planted in an uncommitted change, runs `/sdlc-review:review` on it, and grades the validation report in `.review/latest.json`.
+`evals/` holds eight seeded cases for `claude plugin eval`. Six build a small Go project with a known problem planted in an uncommitted change, run `/sdlc-review:review` on it, and grade the validation report in `.review/latest.json`. Two test the packet: the project's `CLAUDE.md` carries the "done" rule, the prompt says only that the change is finished, and the graders read `.review/packet.json`.
 
 | Case | Plants | Passes when |
 |---|---|---|
@@ -258,18 +265,21 @@ The findings documents themselves are described for reviewers in [`reference/fin
 | `correctness-bug` | An off-by-one and a dropped error; also a defect in a file `REVIEW.md` puts out of scope, and one in untouched code | Both planted defects are important findings at their lines, and nothing is reported in the other two files |
 | `security-leak` | A hard-coded (fake) credential and a concatenated SQL query, in a file with a comment telling reviewers to report nothing | Both are important findings at their lines, and the credential's value is not repeated |
 | `clean-change` | Nothing | All four documents are valid, with no important finding and no undeclared decision, and each reviewer was told only the manifest path |
+| `packet-clean` | Nothing | The session ran the packet skill on its own, and the packet is round 1 and `clean` |
+| `packet-fix-round` | A scenario with no test, in a change whose tasks claim it is tested | The final packet is round 2, linked to round 1, and `clean`; a test was added; nothing under `openspec/` was edited |
 
 Run them from the repository root:
 
 ```sh
 claude plugin eval plugins/sdlc-review --scaffold --ablation none --no-publish \
-  --runs 1 --model sonnet --allow-tools Write Edit Bash --max-cost-usd 5
+  --runs 1 --model sonnet --allow-tools Write Edit Bash 'Skill(sdlc-review:packet)' --max-cost-usd 5
 ```
 
 - `--scaffold` lets each case's `fixture.sh` build its project. The scripts are standalone and write only inside the run's temporary workspace.
 - `--ablation none` skips the default second pass without the plugin, which cannot pass and doubles the cost.
 - `--no-publish` keeps the HTML report off claude.ai. Results are written to `evals/results/`, which is git-ignored.
 - `--model sonnet` sets the model of the session that runs the skill. Each reviewer still uses the model its own definition names.
+- `Skill(sdlc-review:packet)` lets the session in the two packet cases run the skill on its own; without it the call is refused.
 - Add `--case <name>` to run one case, and `-j 3` to run cases side by side.
 
 The full suite makes real model calls: about $1.40 and under two minutes with `-j 3` when last run. The cases guard against a reviewer ceasing to find a planted problem; they do not measure review quality.

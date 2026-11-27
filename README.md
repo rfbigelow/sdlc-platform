@@ -29,7 +29,7 @@ claude plugin install sdlc-review@sdlc-platform --scope local
 
 Then, in a Claude Code session in that project, run `/sdlc-review:init-project --marketplace-dir /path/to/sdlc-platform` to scaffold its footprint. A directory source is always written to the project's git-ignored local settings.
 
-With a change in the working tree, `/sdlc-review:review` runs the reviewers on it. See the [plugin README](plugins/sdlc-review/README.md#reviewing-a-change).
+With a change in the working tree, `/sdlc-review:packet` produces its review packet, and `/sdlc-review:review` runs the reviewers alone. `init-project` also adds a section to the project's `CLAUDE.md` telling sessions to produce a packet before they report a change complete. See the [plugin README](plugins/sdlc-review/README.md#getting-a-packet).
 
 ## Validate and test
 

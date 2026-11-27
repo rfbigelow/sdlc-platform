@@ -1,0 +1,50 @@
+#!/bin/sh
+# sdlc-review:pre-push
+# Installed by "sdlc init --pre-push-hook". The line above marks this file
+# as written by sdlc-review, so that a later init may replace it.
+#
+# Refuses a push when the tip of a branch being pushed has no local review
+# packet. A commit has a packet when its tree is the tree a packet under
+# .review/ was rendered for, so committing the reviewed state unchanged
+# keeps the packet, and any later change to the content does not.
+#
+# It checks that a packet exists, not what the packet says. It needs only
+# sh, git and grep.
+
+top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+missing=0
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+	# Only branches are checked: not tags, notes or other refs.
+	case "$remote_ref" in
+	refs/heads/*) ;;
+	*) continue ;;
+	esac
+	# An all-zero local commit means the remote branch is being deleted.
+	case "$local_sha" in
+	*[!0]*) ;;
+	*) continue ;;
+	esac
+	tree=$(git rev-parse --verify --quiet "$local_sha^{tree}") || {
+		echo "sdlc-review: cannot read commit $local_sha" >&2
+		missing=1
+		continue
+	}
+	if grep -q -s -F "\"reviewedTree\": \"$tree\"" "$top"/.review/runs/*/packet.json; then
+		continue
+	fi
+	echo "sdlc-review: commit $(git rev-parse --short "$local_sha") (${remote_ref#refs/heads/}) has no review packet." >&2
+	missing=1
+done
+
+if [ "$missing" -ne 0 ]; then
+	cat >&2 <<'MSG'
+sdlc-review: the push was refused.
+  A packet is made by running /sdlc-review:packet on the working tree, then
+  committing that state unchanged. Anything committed after the review needs
+  a new packet.
+  To push without one: git push --no-verify
+MSG
+	exit 1
+fi
+exit 0
