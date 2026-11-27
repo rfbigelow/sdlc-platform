@@ -44,8 +44,8 @@
 ## 7. Release and pilot
 
 - [x] 7.1 Bump the plugin version to `0.3.0`; verify both manifests pass strict validation, `go vet ./... && go test ./...` passes and `openspec validate add-local-packet --strict` passes
-- [ ] 7.2 In cadastre, run `sdlc init --dry-run --pre-push-hook` and show the owner the report; apply only on the owner's confirmation, then verify `CLAUDE.md` gained only the marked section and the hook is installed
-- [ ] 7.3 Run `/sdlc-review:packet` on this change's own branch in this repository; verify a packet is rendered and `sdlc packet check` passes after the reviewed state is committed, and note in design.md anything the packet got wrong
+- [x] 7.2 In cadastre, run `sdlc init --dry-run --pre-push-hook` and show the owner the report; apply only on the owner's confirmation, then verify `CLAUDE.md` gained only the marked section and the hook is installed
+- [x] 7.3 Run `/sdlc-review:packet` on this change's own branch in this repository; verify a packet is rendered and `sdlc packet check` passes after the reviewed state is committed, and note in design.md anything the packet got wrong
 - [x] 7.4 Check each spec scenario against a passing test, an eval case or a recorded run; list any left without one in design.md
 
 ## Workflow follow-up

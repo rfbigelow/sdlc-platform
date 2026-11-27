@@ -286,6 +286,8 @@ Mutation checks: twelve single-line changes to the new code (the guide's limit, 
 
 `/sdlc-review:packet --skip-checks` was run on this change's own branch, with the session told to fix nothing. One round, $2.99: `needs attention — 6 important findings, 5 undeclared decisions`. The packet is not kept valid: this section was written after it, so the tree it reviewed is no longer the working tree. The check that a commit of the reviewed state passes `packet check` was made on a fixture (run 5.2), not on this repository, because nothing here has been committed. Task 7.3 is left unticked for that reason.
 
+*Closed afterwards, at the owner's request:* the packet was run a second time on the final tree, with this paragraph and the ticked task already in place, and that tree was committed unchanged so that `sdlc packet check` could be run on the commit. The second packet's outcome is in that commit's message and not here, because writing it here would have changed the tree it reviewed. The findings and decisions below are from the first run.
+
 **Undeclared decisions, for the owner.** Following Decision 7, none of these has been written into the decisions above or changed in code.
 
 | # | Decision | Where | Alternatives the reviewer named |
