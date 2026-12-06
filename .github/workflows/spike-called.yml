@@ -1,0 +1,62 @@
+name: spike-called
+on:
+  workflow_call:
+    inputs:
+      platform-ref:
+        type: string
+        default: spike/ci-auth
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: true
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Contexts available to the called workflow
+        env:
+          GITHUB_CONTEXT: ${{ toJSON(github) }}
+        run: |
+          echo "$GITHUB_CONTEXT" | jq 'del(.token, .event)'
+          env | grep '^GITHUB_' | grep -v TOKEN | sort
+      - name: Check out the platform at the given ref
+        uses: actions/checkout@v4
+        with:
+          repository: rfbigelow/sdlc-platform
+          ref: ${{ inputs.platform-ref }}
+          path: platform
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Claude Code
+        run: npm install -g @anthropic-ai/claude-code@2.1.337 && claude --version
+      - name: Headless session with the subscription token only
+        working-directory: platform
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          set +e
+          claude -p "/spike:probe" --plugin-dir spike/plugin --output-format json --max-budget-usd 2 > "$RUNNER_TEMP/out.json" 2> "$RUNNER_TEMP/err.txt"
+          echo "exit: $?"
+          jq '{is_error, subtype, result, num_turns, duration_ms, total_cost_usd, modelUsage, permission_denials}' "$RUNNER_TEMP/out.json"
+          tail -c 2000 "$RUNNER_TEMP/err.txt"
+          echo "--- probe file:"; cat .review/probe.txt
+      - name: Create then update a comment with GITHUB_TOKEN
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          marker='<!-- sdlc-review:spike -->'
+          id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate --jq ".[] | select(.user.login == \"github-actions[bot]\") | select(.body | startswith(\"$marker\")) | .id" | head -n 1)
+          if [ -z "$id" ]; then
+            id=$(gh api "repos/$REPO/issues/$PR/comments" -f body="$marker
+          spike comment, created" --jq .id)
+            echo "created $id"
+          fi
+          gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$marker
+          spike comment, updated at $(date -u +%H:%M:%S)" --jq '.id, .updated_at'
