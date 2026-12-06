@@ -33,17 +33,42 @@ jobs:
           node-version: 22
       - name: Install Claude Code
         run: npm install -g @anthropic-ai/claude-code@2.1.337 && claude --version
-      - name: Headless session with the subscription token only
+      - name: Variant A - --allowedTools 'Write(.review/**)'
         working-directory: platform
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
           set +e
-          claude -p "/spike:probe" --plugin-dir spike/plugin --output-format json --max-budget-usd 2 > "$RUNNER_TEMP/out.json" 2> "$RUNNER_TEMP/err.txt"
+          rm -rf .review
+          claude -p "/spike:probe" --plugin-dir spike/plugin --output-format json --max-budget-usd 2 --allowedTools 'Write(.review/**)' > "$RUNNER_TEMP/out.json" 2> "$RUNNER_TEMP/err.txt"
           echo "exit: $?"
-          jq '{is_error, subtype, result, num_turns, duration_ms, total_cost_usd, modelUsage, permission_denials}' "$RUNNER_TEMP/out.json"
-          tail -c 2000 "$RUNNER_TEMP/err.txt"
-          echo "--- probe file:"; cat .review/probe.txt
+          jq -c '{is_error, result, total_cost_usd, denials: (.permission_denials | length)}' "$RUNNER_TEMP/out.json"
+          echo "probe file: $(cat .review/probe.txt 2>&1)"
+          true
+      - name: Variant B - --allowedTools 'Edit(.review/**)'
+        working-directory: platform
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          set +e
+          rm -rf .review
+          claude -p "/spike:probe" --plugin-dir spike/plugin --output-format json --max-budget-usd 2 --allowedTools 'Edit(.review/**)' > "$RUNNER_TEMP/out.json" 2> "$RUNNER_TEMP/err.txt"
+          echo "exit: $?"
+          jq -c '{is_error, result, total_cost_usd, denials: (.permission_denials | length)}' "$RUNNER_TEMP/out.json"
+          echo "probe file: $(cat .review/probe.txt 2>&1)"
+          true
+      - name: Variant C - --allowedTools 'Write(.review/**)' 'Edit(.review/**)'
+        working-directory: platform
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          set +e
+          rm -rf .review
+          claude -p "/spike:probe" --plugin-dir spike/plugin --output-format json --max-budget-usd 2 --allowedTools 'Write(.review/**)' 'Edit(.review/**)' > "$RUNNER_TEMP/out.json" 2> "$RUNNER_TEMP/err.txt"
+          echo "exit: $?"
+          jq -c '{is_error, result, total_cost_usd, denials: (.permission_denials | length)}' "$RUNNER_TEMP/out.json"
+          echo "probe file: $(cat .review/probe.txt 2>&1)"
+          true
       - name: Create then update a comment with GITHUB_TOKEN
         if: github.event_name == 'pull_request'
         env:
