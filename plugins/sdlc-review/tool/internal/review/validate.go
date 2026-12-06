@@ -77,43 +77,17 @@ func Validate(runDir string) (*Report, error) {
 	}
 	rep := &Report{SchemaVersion: 1, RunID: m.RunID, RunDir: runDir, TreeChanges: []string{}}
 
-	var recorded Fingerprint
-	data, err := os.ReadFile(filepath.Join(runDir, FingerprintFile))
-	if err == nil {
-		err = json.Unmarshal(data, &recorded)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", FingerprintFile, err)
-	}
-	if recorded.Hash() != m.Fingerprint.Hash {
-		rep.TreeChanges = append(rep.TreeChanges, FingerprintFile+" does not match the manifest; the bundle was altered after it was prepared")
-	}
-	now, err := TakeFingerprint(m.Repo)
+	changes, err := TreeChanges(m, runDir)
 	if err != nil {
 		return nil, err
 	}
-	now.Bundle = hashBundle(runDir)
-	rep.TreeChanges = append(rep.TreeChanges, recorded.Diff(now)...)
+	rep.TreeChanges = append(rep.TreeChanges, changes...)
 	rep.Unchanged = len(rep.TreeChanges) == 0
 
-	ctx := findings.Context{Repo: m.Repo, RunID: m.RunID}
-	if m.OpenSpec.Root != nil {
-		ctx.OpenSpecRoot = *m.OpenSpec.Root
-	}
-	if m.OpenSpec.Change != nil {
-		ctx.ChangeDir = m.OpenSpec.Change.Dir
-	}
-	var facts struct {
-		Collectors map[string]json.RawMessage `json:"collectors"`
-	}
-	data, err = os.ReadFile(filepath.Join(runDir, FactsFile))
-	if err == nil {
-		err = json.Unmarshal(data, &facts)
-	}
+	ctx, err := EvidenceContext(m, runDir)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", FactsFile, err)
+		return nil, err
 	}
-	ctx.Collectors = facts.Collectors
 
 	rep.Valid = rep.Unchanged
 	for _, r := range m.Reviewers {
@@ -134,6 +108,56 @@ func Validate(runDir string) (*Report, error) {
 	}
 	return rep, nil
 }
+
+// TreeChanges lists what differs between the working tree now and the
+// fingerprint taken when the run was prepared. It is empty when nothing
+// changed.
+func TreeChanges(m *Manifest, runDir string) ([]string, error) {
+	changes := []string{}
+	var recorded Fingerprint
+	data, err := os.ReadFile(filepath.Join(runDir, FingerprintFile))
+	if err == nil {
+		err = json.Unmarshal(data, &recorded)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", FingerprintFile, err)
+	}
+	if recorded.Hash() != m.Fingerprint.Hash {
+		changes = append(changes, FingerprintFile+" does not match the manifest; the bundle was altered after it was prepared")
+	}
+	now, err := TakeFingerprint(m.Repo)
+	if err != nil {
+		return nil, err
+	}
+	now.Bundle = hashBundle(runDir)
+	return append(changes, recorded.Diff(now)...), nil
+}
+
+// EvidenceContext is what evidence written for a run is checked against.
+func EvidenceContext(m *Manifest, runDir string) (findings.Context, error) {
+	ctx := findings.Context{Repo: m.Repo, RunID: m.RunID}
+	if m.OpenSpec.Root != nil {
+		ctx.OpenSpecRoot = *m.OpenSpec.Root
+	}
+	if m.OpenSpec.Change != nil {
+		ctx.ChangeDir = m.OpenSpec.Change.Dir
+	}
+	var facts struct {
+		Collectors map[string]json.RawMessage `json:"collectors"`
+	}
+	data, err := os.ReadFile(filepath.Join(runDir, FactsFile))
+	if err == nil {
+		err = json.Unmarshal(data, &facts)
+	}
+	if err != nil {
+		return ctx, fmt.Errorf("%s: %w", FactsFile, err)
+	}
+	ctx.Collectors = facts.Collectors
+	return ctx, nil
+}
+
+// WriteJSON writes v as indented JSON with a final newline.
+func WriteJSON(path string, v any) error { return writeJSON(path, v) }
 
 func checkDocument(reviewer, path string, ctx findings.Context) DocumentReport {
 	dr := DocumentReport{Reviewer: reviewer, Path: path, Issues: []findings.Issue{}, Findings: []FindingSummary{}}

@@ -488,3 +488,275 @@ func TestInitInstallsTheHookOnlyWithTheFlag(t *testing.T) {
 		t.Errorf("--no-verify did not push: %s", out)
 	}
 }
+
+func TestReviewPrepareFull(t *testing.T) {
+	r := reviewProject(t)
+	r.Write("a.go", "package a\n\nfunc A() {}\n")
+
+	code, out, errOut := run(t, "review", "prepare", "--repo", r.Dir, "--skip-checks", "--full")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	var m struct {
+		RunDir    string `json:"runDir"`
+		Full      *bool  `json:"full"`
+		Reviewers []struct {
+			Name string `json:"name"`
+		} `json:"reviewers"`
+	}
+	if err := json.Unmarshal([]byte(out), &m); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, rv := range m.Reviewers {
+		names = append(names, rv.Name)
+	}
+	if m.Full == nil || !*m.Full || strings.Join(names, ",") != "decision-detector,conformance,correctness,security" {
+		t.Errorf("full = %v, reviewers = %v", m.Full, names)
+	}
+
+	// review show prints the manifest that prepare printed.
+	code, shown, _ := run(t, "review", "show", "--run", m.RunDir)
+	if code != 0 || shown != out {
+		t.Errorf("review show: exit %d, differs from prepare's output: %v", code, shown != out)
+	}
+
+	n := countRuns(t, r)
+	code, out, errOut = run(t, "review", "prepare", "--repo", r.Dir, "--skip-checks", "--full", "--reviewers", "correctness")
+	if code == 0 || out != "" || !strings.Contains(errOut, "cannot be combined with --reviewers") {
+		t.Errorf("--full with --reviewers: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+	if countRuns(t, r) != n {
+		t.Error("the refused run left a run directory")
+	}
+
+	// All four reviewers without the flag is still not a full run.
+	code, out, _ = run(t, "review", "prepare", "--repo", r.Dir, "--skip-checks")
+	if err := json.Unmarshal([]byte(out), &m); code != 0 || err != nil {
+		t.Fatalf("exit %d, %v", code, err)
+	}
+	if m.Full == nil || *m.Full || len(m.Reviewers) != 4 {
+		t.Errorf("without --full: full = %v, %d reviewers", m.Full, len(m.Reviewers))
+	}
+}
+
+func TestReviewShowOnADirectoryThatIsNotARun(t *testing.T) {
+	code, out, errOut := run(t, "review", "show", "--run", t.TempDir())
+	if code == 0 || out != "" || !strings.Contains(errOut, "not a review run directory") {
+		t.Errorf("exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+}
+
+func TestVerifyCommands(t *testing.T) {
+	r := reviewProject(t)
+	r.Write("a.go", "package a\n\nfunc A() {}\n")
+
+	code, out, _ := run(t, "review", "prepare", "--repo", r.Dir, "--skip-checks", "--reviewers", "correctness")
+	if code != 0 {
+		t.Fatal("prepare failed")
+	}
+	var m struct {
+		RunID  string `json:"runId"`
+		RunDir string `json:"runDir"`
+	}
+	if err := json.Unmarshal([]byte(out), &m); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errOut := run(t, "verify", "prepare", "--run", m.RunDir); code == 0 || out != "" || !strings.Contains(errOut, "has not been validated") {
+		t.Errorf("verify prepare before validation: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+	r.Write(".review/runs/"+m.RunID+"/findings/correctness.json",
+		`{"schemaVersion":1,"reviewer":"correctness","runId":"`+m.RunID+`","status":"complete","summary":"One.","couldNotVerify":[],"findings":[
+		  {"id":"c-1","severity":"important","confidence":"high","category":"logic","claim":"Wrong.","location":{"path":"a.go","startLine":3,"endLine":3},
+		   "evidence":[{"type":"code","path":"a.go","startLine":3,"endLine":3,"quote":"func A() {}"}]}]}`)
+	if code, out, _ := run(t, "findings", "validate", "--run", m.RunDir); code != 0 {
+		t.Fatalf("validate: %s", out)
+	}
+
+	code, out, _ = run(t, "verify", "prepare", "--run", m.RunDir)
+	var prep struct {
+		Output         string `json:"output"`
+		Findings       int    `json:"findings"`
+		VerifierNeeded bool   `json:"verifierNeeded"`
+	}
+	if err := json.Unmarshal([]byte(out), &prep); code != 0 || err != nil {
+		t.Fatalf("verify prepare: exit %d, %v", code, err)
+	}
+	if prep.Findings != 1 || !prep.VerifierNeeded || prep.Output != filepath.Join(m.RunDir, "verify", "verdicts.json") {
+		t.Errorf("verify prepare printed %+v", prep)
+	}
+
+	// No verdicts yet: missing, and a non-zero exit.
+	if code, out, _ := run(t, "verify", "validate", "--run", m.RunDir); code == 0 || !strings.Contains(out, `"result": "missing"`) {
+		t.Errorf("verify validate without verdicts: exit %d: %s", code, out)
+	}
+	r.Write(".review/runs/"+m.RunID+"/verify/verdicts.json",
+		`{"schemaVersion":1,"runId":"`+m.RunID+`","verdicts":[{"reviewer":"correctness","id":"c-1","verdict":"stands","reason":"It is wrong.","evidence":[]}]}`)
+	if code, out, _ := run(t, "verify", "validate", "--run", m.RunDir); code != 0 || !strings.Contains(out, `"result": "valid"`) {
+		t.Errorf("verify validate: exit %d: %s", code, out)
+	}
+	for _, sub := range []string{"prepare", "validate"} {
+		if code, _, errOut := run(t, "verify", sub); code == 0 || !strings.Contains(errOut, "needs --run") {
+			t.Errorf("verify %s without --run: exit %d, %q", sub, code, errOut)
+		}
+	}
+}
+
+func TestPacketComment(t *testing.T) {
+	r := reviewProject(t)
+	r.Write("a.go", "package a\n\nfunc A() {}\n")
+	_, dir := reviewed(t, r, "")
+
+	// No packet rendered yet: nothing on standard output.
+	if code, out, errOut := run(t, "packet", "comment", "--run", dir); code == 0 || out != "" || !strings.Contains(errOut, "has no packet") {
+		t.Errorf("before render: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+	if code, _, _ := run(t, "packet", "render", "--run", dir); code != 0 {
+		t.Fatal("render failed")
+	}
+	code, out, errOut := run(t, "packet", "comment", "--run", dir, "--plugin-commit", "abcdef0123", "--cost", "0.42", "--duration-ms", "1500")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	version, _ := pluginVersion()
+	for _, want := range []string{"<!-- sdlc-review:packet -->\nReview packet for commit `", "sdlc-review " + version + " (abcdef0)", "## Review packet — ", `"costUsd":0.42`, `"durationMs":1500`, `"kind":"packet"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("comment lacks %q:\n%s", want, out)
+		}
+	}
+	// An empty cost means the caller could not tell.
+	if code, out, _ := run(t, "packet", "comment", "--run", dir, "--cost", "", "--duration-ms", ""); code != 0 || strings.Contains(out, "costUsd") {
+		t.Errorf("empty cost: exit %d", code)
+	}
+
+	code, out, _ = run(t, "packet", "comment", "--failure", "review", "--head", "0123456789abcdef", "--reason", "It timed out.")
+	if code != 0 || !strings.Contains(out, "**No review packet for commit `0123456`.**") || !strings.Contains(out, "review. It timed out.") {
+		t.Errorf("failure: exit %d:\n%s", code, out)
+	}
+	code, out, _ = run(t, "packet", "comment", "--nothing-to-review", "--head", "0123456789abcdef")
+	if code != 0 || !strings.Contains(out, "**Nothing to review for commit `0123456`.**") {
+		t.Errorf("nothing: exit %d:\n%s", code, out)
+	}
+
+	for _, args := range [][]string{
+		{"packet", "comment"},
+		{"packet", "comment", "--run", dir, "--failure", "review", "--head", "x"},
+		{"packet", "comment", "--failure", "review"},
+		{"packet", "comment", "--nothing-to-review"},
+		{"packet", "comment", "--run", dir, "--head", "x"},
+		{"packet", "comment", "--nothing-to-review", "--head", "x", "--reason", "y"},
+		{"packet", "comment", "--run", dir, "--cost", "lots"},
+		{"packet", "comment", "--run", dir, "--duration-ms", "-1"},
+	} {
+		if code, out, _ := run(t, args...); code != 2 || out != "" {
+			t.Errorf("%v: exit %d, stdout %q", args, code, out)
+		}
+	}
+}
+
+func TestInitWritesTheCallerWorkflowOnlyOnRequest(t *testing.T) {
+	const path = ".github/workflows/sdlc-packet.yml"
+	r := gittest.New(t)
+	if code, _, _ := run(t, "init", "--repo", r.Dir, "--marketplace-repo", "o/sdlc-platform", "--ref", "v0.4.0"); code != 0 || r.Exists(".github") {
+		t.Fatalf("without the flag: exit %d, .github present %v", code, r.Exists(".github"))
+	}
+	code, out, _ := run(t, "init", "--repo", r.Dir, "--marketplace-repo", "o/sdlc-platform", "--ref", "v0.4.0", "--ci-workflow", "--dry-run")
+	if code != 0 || r.Exists(".github") || !strings.Contains(out, path) {
+		t.Fatalf("dry run: exit %d, .github present %v: %s", code, r.Exists(".github"), out)
+	}
+	code, out, _ = run(t, "init", "--repo", r.Dir, "--marketplace-repo", "o/sdlc-platform", "--ref", "v0.4.0", "--ci-workflow")
+	if code != 0 || !strings.Contains(out, "CLAUDE_CODE_OAUTH_TOKEN") {
+		t.Fatalf("with the flag: exit %d: %s", code, out)
+	}
+	wf := r.Read(path)
+	for _, want := range []string{
+		"uses: o/sdlc-platform/.github/workflows/packet.yml@v0.4.0\n",
+		"platform-repository: o/sdlc-platform\n",
+		"platform-ref: v0.4.0\n",
+		"CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}\n",
+		"types: [opened, synchronize, reopened]\n",
+		"contents: read\n", "pull-requests: write\n",
+	} {
+		if !strings.Contains(wf, want) {
+			t.Errorf("workflow lacks %q:\n%s", want, wf)
+		}
+	}
+	if strings.Contains(strings.ReplaceAll(wf, "${{", ""), "{{") {
+		t.Errorf("a placeholder was left in the workflow:\n%s", wf)
+	}
+
+	// An existing file is never replaced, even by a different version.
+	r.Write(path, "# mine\n")
+	code, out, _ = run(t, "init", "--repo", r.Dir, "--marketplace-repo", "o/sdlc-platform", "--ref", "v0.5.0", "--ci-workflow")
+	if code != 0 || r.Read(path) != "# mine\n" || !strings.Contains(out, "already present") {
+		t.Errorf("existing file: exit %d, content %q: %s", code, r.Read(path), out)
+	}
+}
+
+func TestInitRefusesACallerWorkflowWithoutAPinnedSource(t *testing.T) {
+	for name, args := range map[string][]string{
+		"no ref":           {"--marketplace-repo", "o/sdlc-platform"},
+		"directory source": {"--marketplace-dir", t.TempDir()},
+		"unusable ref":     {"--marketplace-repo", "o/sdlc-platform", "--ref", "v1 # x"},
+		"unusable repo":    {"--marketplace-repo", "o/r\nx: y", "--ref", "v1"},
+	} {
+		r := gittest.New(t)
+		code, out, _ := run(t, append([]string{"init", "--repo", r.Dir, "--ci-workflow"}, args...)...)
+		if code == 0 || r.Exists(".github") || !strings.Contains(out, "not written") {
+			t.Errorf("%s: exit %d, .github present %v: %s", name, code, r.Exists(".github"), out)
+		}
+	}
+}
+
+// The release check lives at the top of the platform repository, outside
+// the plugin, so it is absent from an installed copy of the plugin.
+func TestReleaseTagMustMatchThePluginVersion(t *testing.T) {
+	script, err := filepath.Abs("../../../../../scripts/check-release-tag")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(script); err != nil {
+		t.Skip("not in the platform repository")
+	}
+	r := gittest.New(t)
+	r.Write("plugins/sdlc-review/.claude-plugin/plugin.json", "{\n  \"name\": \"sdlc-review\",\n  \"version\": \"0.3.1\"\n}\n")
+	r.Commit("0.3.1")
+	r.Git("tag", "v0.3.1")
+	r.Git("tag", "v0.4.0") // tagged before the version was raised
+	r.Git("tag", "nightly")
+	r.Write("plugins/sdlc-review/.claude-plugin/plugin.json", "{\n  \"name\": \"sdlc-review\",\n  \"version\": \"0.4.0\"\n}\n")
+	r.Commit("0.4.0")
+	r.Git("tag", "v0.4.1")
+
+	check := func(args ...string) (int, string) {
+		cmd := exec.Command(script, args...)
+		cmd.Dir = r.Dir
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			return 0, string(out)
+		}
+		if exit, ok := err.(*exec.ExitError); ok {
+			return exit.ExitCode(), string(out)
+		}
+		t.Fatal(err)
+		return 0, ""
+	}
+	if code, out := check("v0.3.1"); code != 0 || !strings.Contains(out, "matches plugin version 0.3.1") {
+		t.Errorf("matching tag: exit %d: %s", code, out)
+	}
+	if code, out := check("v0.4.0"); code != 1 || !strings.Contains(out, "v0.4.0") || !strings.Contains(out, "0.3.1") {
+		t.Errorf("tag ahead of the version: exit %d: %s", code, out)
+	}
+	if code, out := check("v0.4.1"); code != 1 || !strings.Contains(out, "0.4.0") {
+		t.Errorf("tag past the version: exit %d: %s", code, out)
+	}
+	if code, out := check("nightly"); code != 1 || !strings.Contains(out, "not a release tag") {
+		t.Errorf("other tag: exit %d: %s", code, out)
+	}
+	if code, out := check("v9.9.9"); code != 1 || !strings.Contains(out, "cannot read") {
+		t.Errorf("missing tag: exit %d: %s", code, out)
+	}
+	if code, _ := check(); code != 2 {
+		t.Errorf("no argument: exit %d", code)
+	}
+}

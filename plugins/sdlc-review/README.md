@@ -2,7 +2,7 @@
 
 A Claude Code plugin for agent-driven code review. Agents review each change and produce a one-screen review packet; the owner approves decisions and blast radius instead of reading diffs. The design is in [`docs/design.md`](../../docs/design.md).
 
-This version provides project scaffolding, the scripted fact collectors, the four core reviewers with their validated findings, and the local review packet with its bounded fix loop. The verifier, the proposed tier and CI come in later versions.
+This version provides project scaffolding, the scripted fact collectors, the four core reviewers with their validated findings, the local review packet with its bounded fix loop, and the full packet: verified findings and a proposed tier, posted on every pull request by a workflow a project calls. Verdict commands and the merge gate come in later versions.
 
 ## Requirements
 
@@ -34,9 +34,13 @@ claude plugin install sdlc-review@sdlc-platform --scope local
 | `sdlc findings validate` | Checks a run's findings documents against the repository |
 | `sdlc packet render` | Writes the packet of a validated run to `.review/packet.md` and prints it |
 | `sdlc packet check` | Exits 0 when a commit has a packet |
+| `sdlc verify prepare`, `sdlc verify validate` | Write the verifier's input for a full run, and check its verdicts |
+| `sdlc packet comment` | Prints the pull request comment for a run's packet |
+| `agents/verifier.md` | Tries to refute each important finding of a full run |
+| `.github/workflows/packet.yml` (at the top of the platform repository) | The workflow a project calls to get a packet on every pull request push |
 | `evals/` | Seeded cases for `claude plugin eval` |
 
-Collector output is documented in [`docs/collectors.md`](docs/collectors.md), review runs in [`docs/review-runs.md`](docs/review-runs.md), and the packet in [`docs/packet.md`](docs/packet.md).
+Collector output is documented in [`docs/collectors.md`](docs/collectors.md), review runs in [`docs/review-runs.md`](docs/review-runs.md), the packet in [`docs/packet.md`](docs/packet.md), and the CI workflow in [`docs/ci.md`](docs/ci.md).
 
 ## Getting a packet
 

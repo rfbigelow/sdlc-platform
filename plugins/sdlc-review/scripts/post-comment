@@ -1,0 +1,37 @@
+#!/bin/sh
+# Posts a packet comment on a pull request, or replaces the one already
+# there. Used by the platform's packet workflow.
+#
+# A pull request has one packet comment: the one written by the Actions
+# bot whose body starts with the packet marker. If it exists its body is
+# replaced, so the pull request never shows a packet for an older commit
+# beside the current one.
+#
+# usage: post-comment <body-file>
+# environment: SDLC_REPO (owner/repo), SDLC_PR (number), GH_TOKEN (for gh)
+set -eu
+
+if [ $# -ne 1 ] || [ ! -s "$1" ]; then
+  echo "post-comment: needs the path of a body file that is not empty" >&2
+  exit 2
+fi
+body=$1
+: "${SDLC_REPO:?post-comment: SDLC_REPO is not set}"
+: "${SDLC_PR:?post-comment: SDLC_PR is not set}"
+
+marker='<!-- sdlc-review:packet -->'
+if [ "$(head -n 1 "$body")" != "$marker" ]; then
+  echo "post-comment: the body does not start with the packet marker" >&2
+  exit 2
+fi
+
+# shellcheck disable=SC2016
+ids=$(gh api "repos/$SDLC_REPO/issues/$SDLC_PR/comments" --paginate \
+  --jq '.[] | select(.user.login == "github-actions[bot]") | select(.body | startswith("<!-- sdlc-review:packet -->")) | .id')
+id=$(printf '%s\n' "$ids" | head -n 1)
+
+if [ -n "$id" ]; then
+  gh api -X PATCH "repos/$SDLC_REPO/issues/comments/$id" -F "body=@$body" --jq '"updated " + .html_url'
+else
+  gh api -X POST "repos/$SDLC_REPO/issues/$SDLC_PR/comments" -F "body=@$body" --jq '"created " + .html_url'
+fi

@@ -1,0 +1,25 @@
+# Written by sdlc-review (sdlc init --ci-workflow).
+#
+# Produces a review packet for every push to a pull request and posts it
+# as one comment, replaced on each push. The work is done by the review
+# platform's workflow at the ref below; to change the version, change the
+# ref in both places.
+#
+# Needs the Actions secret CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`).
+name: Review packet
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+jobs:
+  packet:
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: {{REPO}}/.github/workflows/packet.yml@{{REF}}
+    with:
+      platform-repository: {{REPO}}
+      platform-ref: {{REF}}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

@@ -14,6 +14,7 @@ import (
 	"sdlc/internal/findings"
 	"sdlc/internal/gitx"
 	"sdlc/internal/review"
+	"sdlc/internal/verify"
 )
 
 var update = flag.Bool("update", false, "rewrite the golden files")
@@ -30,6 +31,8 @@ type fixture struct {
 	changed bool
 	// noReport leaves the run unvalidated.
 	noReport bool
+	// verification is the run's verification report, when it has one.
+	verification *verify.Report
 }
 
 func intp(n int) *int { return &n }
@@ -158,6 +161,9 @@ func (f *fixture) dir(t *testing.T) string {
 	}
 	if !f.noReport {
 		write(review.ReportFile, rep)
+	}
+	if f.verification != nil {
+		write(verify.ReportFile, f.verification)
 	}
 	return dir
 }
@@ -552,7 +558,7 @@ func TestPacketJSONCarriesTheIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	for k, want := range map[string]any{
-		"schemaVersion": 1.0, "runId": "20261126T120000Z-0120db4", "round": 2.0, "previousRun": "20261126T110000Z-0120db4",
+		"schemaVersion": 2.0, "full": false, "runId": "20261126T120000Z-0120db4", "round": 2.0, "previousRun": "20261126T110000Z-0120db4",
 		"reviewedTree": "9f3c2abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "headCommit": "0120db4aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		"outcome": "needs attention", "proposedTier": nil,
 	} {
