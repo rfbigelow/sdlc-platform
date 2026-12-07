@@ -271,3 +271,41 @@ func TestPacketWorkflowChecksThePlatformCheckoutBeforePosting(t *testing.T) {
 		t.Error("the check comes after the packet is posted")
 	}
 }
+
+// The review session can write under .review/, so the packet it leaves
+// there must not be the one that is posted.
+func TestPacketWorkflowRendersThePacketAgainBeforePosting(t *testing.T) {
+	wf := workflowText(t)
+	prepare := step(t, wf, "Prepare the review")
+	if !strings.Contains(prepare, `sha256sum) > "$RUNNER_TEMP/bundle.sha256"`) {
+		t.Error("the prepare step does not record the prepared files")
+	}
+	render := step(t, wf, "Render the packet from the documents")
+	order := []string{
+		`sha256sum --check --quiet "$RUNNER_TEMP/bundle.sha256"`,
+		`"$SDLC" findings validate --run "$RUN_DIR"`,
+		`"$SDLC" verify validate --run "$RUN_DIR"`,
+		`"$SDLC" packet render --run "$RUN_DIR"`,
+	}
+	at := -1
+	for _, want := range order {
+		i := strings.Index(render, want)
+		if i < 0 || i < at {
+			t.Errorf("the render step lacks %q, or has it out of order", want)
+		}
+		at = i
+	}
+	for _, secret := range []string{"CLAUDE_CODE_OAUTH_TOKEN", "github.token", "GH_TOKEN"} {
+		if strings.Contains(render, secret) {
+			t.Errorf("the render step holds %s", secret)
+		}
+	}
+	r, p := strings.Index(wf, "- name: Render the packet from the documents"), strings.Index(wf, "- name: Post the packet")
+	u := strings.Index(wf, "- name: Check that the project is unchanged")
+	if !(u < r && r < p) {
+		t.Error("the render step is not between the unchanged check and the post")
+	}
+	if !strings.Contains(wf, `if [ "$RENDER" = failure ]; then step="rendering the packet"; fi`) {
+		t.Error("a failed render is not named in the failure comment")
+	}
+}

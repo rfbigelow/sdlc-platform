@@ -81,6 +81,11 @@ func TestCommentHoldsThePacketAndItsData(t *testing.T) {
 	if len(d.Findings) != 3 || d.Findings[0].Verification != Confirmed || d.Findings[2].Verification != Refuted || d.Findings[2].Location.StartLine != 12 {
 		t.Errorf("findings = %+v", d.Findings)
 	}
+	for _, f := range d.Findings {
+		if f.Claim == "" || f.VerifierReason == "" {
+			t.Errorf("finding %s lacks its claim or the verifier's reason: %+v", f.ID, f)
+		}
+	}
 	if d.Conformance == nil || d.Conformance.TasksDone != 3 || d.Conformance.Mapped != 2 || d.BlastRadius == nil || d.BlastRadius.Files != 6 || d.BlastRadius.Added != 212 {
 		t.Errorf("counts = %+v %+v", d.Conformance, d.BlastRadius)
 	}

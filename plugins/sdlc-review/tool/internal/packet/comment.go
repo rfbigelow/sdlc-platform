@@ -94,13 +94,19 @@ type DataDecision struct {
 	Reversible string            `json:"reversible"`
 }
 
-// DataFinding is an important finding without its claim's evidence.
+// DataFinding is an important finding without its evidence and its
+// suggestion. It keeps the claim and the verifier's reason, so that a
+// later harvest can tell what was found and why it stood or was refuted
+// from the comment alone.
 type DataFinding struct {
 	Reviewer     string            `json:"reviewer"`
 	ID           string            `json:"id"`
 	Category     string            `json:"category"`
+	Claim        string            `json:"claim"`
 	Location     findings.Location `json:"location"`
 	Verification string            `json:"verification"`
+	// VerifierReason is absent when the verifier gave no verdict.
+	VerifierReason string `json:"verifierReason,omitempty"`
 }
 
 // DataConformance is the conformance section as counts.
@@ -146,7 +152,7 @@ func dataOf(p *Packet, meta Meta) Data {
 		d.Decisions = append(d.Decisions, DataDecision{ID: x.ID, What: x.What, Location: x.Location, Declared: x.Declared, Reversible: x.Reversible})
 	}
 	for _, f := range p.Findings {
-		d.Findings = append(d.Findings, DataFinding{Reviewer: f.Reviewer, ID: f.ID, Category: f.Category, Location: f.Location, Verification: f.Verification})
+		d.Findings = append(d.Findings, DataFinding{Reviewer: f.Reviewer, ID: f.ID, Category: f.Category, Claim: f.Claim, Location: f.Location, Verification: f.Verification, VerifierReason: f.VerifierReason})
 	}
 	c := p.Conformance
 	d.Conformance = &DataConformance{State: c.State, TasksDone: c.TasksDone, TasksDeferred: c.TasksDeferred, Mapped: c.Mapped, Weak: c.Weak, Unmapped: c.Unmapped, Drift: len(c.Drift)}

@@ -72,7 +72,8 @@ One job, in this order:
 | Project setup | The caller's `setup` script, if it gave one | No |
 | Prepare the review | `sdlc review prepare --full --base origin/<base branch>`. This runs the project's build, test and lint commands | No |
 | Review | `claude -p "/sdlc-review:packet --run <dir> --no-fix"`: four reviewers, then the verifier if there is an important finding, then `sdlc packet render` | **Yes** |
-| Check the project | Fails if any project file differs from the commit that was checked out | No |
+| Check the project | Fails if any project file differs from the commit that was checked out, or any file in the platform checkout changed | No |
+| Render again | Fails if a file the tool prepared for the run changed. Then the tool validates the reviewers' and the verifier's documents again and renders the packet again, replacing whatever the session left | No |
 | Post | `sdlc packet comment` writes the body; `scripts/post-comment` creates the comment or replaces it | No |
 | Keep the run | Uploads the run directory as a workflow artifact | No |
 
@@ -118,12 +119,12 @@ The block at the end is one JSON object on one line, inside an HTML comment, so 
 | `full`, `proposedTier`, `tierConditions` | The tier and every condition of [the rule](packet.md#the-tier-rule) that matched |
 | `outcome`, `reasons`, `reviewers` | As in `packet.json` |
 | `decisions` | Each decision: `id`, `what`, `location`, `declared`, `reversible` |
-| `findings` | Each important finding: `reviewer`, `id`, `category`, `location`, `verification` |
+| `findings` | Each important finding: `reviewer`, `id`, `category`, `claim`, `location`, `verification`, and `verifierReason` when the verifier gave a verdict |
 | `nits`, `conformance`, `blastRadius`, `checks`, `verifier` | Counts and check results |
 | `costUsd`, `durationMs` | What Claude Code reported for the review session, at list prices |
 | `step`, `reason` | For `failure`: what failed |
 
-It leaves out evidence quotes, claims and suggestions; those are in the artifact.
+It leaves out evidence quotes and suggestions; those are in the artifact.
 
 To read the packet data of a pull request:
 
@@ -146,7 +147,7 @@ The step that failed: the review session. The review session reached its spendin
 A packet shown here earlier was for an older commit and does not describe this one.
 ```
 
-A packet for an older commit is never left in place as if it were current. The steps that can be named are setting up the runner, preparing the review, the review session, checking that the project is unchanged, and posting the packet.
+A packet for an older commit is never left in place as if it were current. The steps that can be named are setting up the runner, preparing the review, the review session, checking that the project is unchanged, rendering the packet, and posting the packet.
 
 A run cancelled by a newer push posts nothing; the newer run writes the comment.
 
@@ -173,6 +174,7 @@ The Claude token is in the environment of one step. That step runs a session who
 
 - **It cannot edit the project.** `--no-fix` tells it not to, the permissions prevent it, and the next step fails the job if any project file changed.
 - **It loads nothing from the project.** The session is started with `--setting-sources user`, so the project's `.claude/settings.json`, its hooks and its `CLAUDE.md` are not read. The reviewers and the verifier do not read `CLAUDE.md` either.
+- **It does not write the packet that is posted.** The session can write under `.review/`, because that is where reviewers put their documents. So after it ends, a step with no model and no token checks that the files the tool prepared are byte for byte as they were, validates the documents again and renders the packet again. What is posted is that render. A session misled by text in a pull request could still write a findings or verdict document, which is what a misled reviewer could do anyway; every citation in one is checked against the files.
 - **Project code does not run in that step.** The project's build, test and lint commands run earlier, in a step that has no secret. The checkout keeps no credentials.
 
 What this does not cover: both steps are in one job and share its filesystem. The plugin is checked out beside the project, not inside it, and the fingerprint check notices changes inside the project, but code run by the project's checks could in principle leave something elsewhere on the runner for the later step.
