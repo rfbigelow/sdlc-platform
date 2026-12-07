@@ -151,6 +151,8 @@ A packet for an older commit is never left in place as if it were current. The s
 
 A run cancelled by a newer push posts nothing; the newer run writes the comment.
 
+If the packet was posted and a later step fails, such as keeping the run as an artifact, the job fails and the packet stays: it describes the commit.
+
 If the head commit has no differences from the base, the comment says there is nothing to review and the job succeeds.
 
 ## Inputs

@@ -300,9 +300,11 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
 
-      # Not reached when the run is cancelled by a newer push.
+      # Not reached when the run is cancelled by a newer push. Not run when
+      # the packet was posted and a later step failed (keeping the run):
+      # the comment is right, and the job still fails.
       - name: Say that no packet was produced
-        if: failure()
+        if: failure() && steps.post.outcome != 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           SDLC_REPO: ${{ github.repository }}

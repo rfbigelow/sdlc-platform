@@ -309,3 +309,16 @@ func TestPacketWorkflowRendersThePacketAgainBeforePosting(t *testing.T) {
 		t.Error("a failed render is not named in the failure comment")
 	}
 }
+
+// A failure after the packet was posted, such as the artifact upload,
+// must not replace the packet with a comment saying there is none.
+func TestPacketWorkflowKeepsAPostedPacketWhenALaterStepFails(t *testing.T) {
+	wf := workflowText(t)
+	failure := step(t, wf, "Say that no packet was produced")
+	if !strings.Contains(failure, "if: failure() && steps.post.outcome != 'success'\n") {
+		t.Error("the failure comment is not limited to runs whose packet was not posted")
+	}
+	if !strings.Contains(step(t, wf, "Post the packet"), "id: post\n") {
+		t.Error("the post step has no id for the failure step to read")
+	}
+}
