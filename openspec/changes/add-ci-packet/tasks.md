@@ -67,7 +67,7 @@
 ## 11. Pilot in cadastre
 
 - [x] 11.1 Push `change/add-ci-packet` to this repository's remote, on the owner's confirmation
-- [ ] 11.2 In cadastre, run `sdlc init --dry-run --ci-workflow` with the repository and the branch as ref, show the owner the report, and apply only on the owner's confirmation
+- [x] 11.2 In cadastre, run `sdlc init --dry-run --ci-workflow` with the repository and the branch as ref, show the owner the report, and apply only on the owner's confirmation
 - [ ] 11.3 With the owner's confirmation, push a cadastre branch that has a local packet and open a pull request; verify one packet comment appears for the head commit, its data parses with `gh api`, the run artifact exists, and the job succeeded; record the tier, the matched conditions, the duration and the cost in design.md
 - [ ] 11.4 Push one more commit to that pull request; verify the same comment now names the new head commit and no second packet comment exists
 - [ ] 11.5 Set the workflow's default spending limit from the measured cost and record the figure in design.md

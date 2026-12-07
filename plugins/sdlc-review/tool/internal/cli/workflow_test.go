@@ -322,3 +322,25 @@ func TestPacketWorkflowKeepsAPostedPacketWhenALaterStepFails(t *testing.T) {
 		t.Error("the post step has no id for the failure step to read")
 	}
 }
+
+// GitHub rejects the whole file when a job's env reads a context that is
+// not available there. Only these are: github, needs, strategy, matrix,
+// vars, secrets, inputs.
+func TestPacketWorkflowJobEnvReadsOnlyAllowedContexts(t *testing.T) {
+	wf := workflowText(t)
+	i := strings.Index(wf, "\n    env:\n")
+	j := strings.Index(wf, "\n    steps:\n")
+	if i < 0 || j < i {
+		t.Fatal("cannot find the job's env")
+	}
+	for _, line := range strings.Split(wf[i:j], "\n") {
+		for _, ctx := range []string{"runner.", "steps.", "env.", "job."} {
+			if strings.Contains(line, "${{ "+ctx) {
+				t.Errorf("the job's env reads the %s context, which GitHub does not allow there: %s", strings.TrimSuffix(ctx, "."), strings.TrimSpace(line))
+			}
+		}
+	}
+	if !strings.Contains(wf, `echo "REASON_FILE=$RUNNER_TEMP/sdlc-reason.txt" >> "$GITHUB_ENV"`) {
+		t.Error("no step sets REASON_FILE")
+	}
+}

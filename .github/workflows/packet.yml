@@ -83,8 +83,12 @@ jobs:
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       SDLC: ${{ github.workspace }}/platform/plugins/sdlc-review/scripts/sdlc
       POST: ${{ github.workspace }}/platform/plugins/sdlc-review/scripts/post-comment
-      REASON_FILE: ${{ runner.temp }}/sdlc-reason.txt
     steps:
+      # The runner context cannot be read in the job's env, so the path of
+      # the file that carries a failure's reason between steps is set here.
+      - name: Name the reason file
+        run: echo "REASON_FILE=$RUNNER_TEMP/sdlc-reason.txt" >> "$GITHUB_ENV"
+
       - name: Check out the pull request head
         uses: actions/checkout@v4
         with:
