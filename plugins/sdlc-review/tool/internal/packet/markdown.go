@@ -21,7 +21,13 @@ func (p *Packet) Markdown() string {
 	if title == "" {
 		title = "commit " + short(p.HeadCommit)
 	}
-	line("## Review packet — %s (local, advisory)", text(title))
+	if p.Full {
+		line("## Review packet — %s (full)", text(title))
+		line("")
+		line("**Proposed tier:** %s", tierText(p))
+	} else {
+		line("## Review packet — %s (local, advisory)", text(title))
+	}
 	line("")
 	outcome := p.Outcome
 	if len(p.Reasons) > 0 {
@@ -52,7 +58,11 @@ func (p *Packet) Markdown() string {
 		}
 		reviewers = append(reviewers, name)
 	}
-	line("**Reviewers:** %s · **Proposed tier:** not proposed for a local packet", orNone(strings.Join(reviewers, ", ")))
+	if p.Full {
+		line("**Reviewers:** %s", orNone(strings.Join(reviewers, ", ")))
+	} else {
+		line("**Reviewers:** %s · **Proposed tier:** not proposed for a local packet", orNone(strings.Join(reviewers, ", ")))
+	}
 
 	line("")
 	line("### Decisions detected")
@@ -108,7 +118,15 @@ func (p *Packet) Markdown() string {
 		line("None")
 	}
 	for i, f := range p.Findings {
-		line("%d. [unverified] %s — %s — %s", i+1, f.Reviewer, text(f.Claim), where(f.Location))
+		mark := f.Verification
+		if mark == "" {
+			mark = Unverified
+		}
+		entry := fmt.Sprintf("%d. [%s] %s — %s — %s", i+1, mark, f.Reviewer, text(f.Claim), where(f.Location))
+		if mark == Refuted {
+			entry += " — verifier: " + text(f.VerifierReason)
+		}
+		line("%s", entry)
 	}
 	line("")
 	nits := fmt.Sprintf("Nits: %d", p.Nits)
@@ -173,6 +191,27 @@ func (p *Packet) Markdown() string {
 		line("- %s", text(c))
 	}
 	return b.String()
+}
+
+// tierText is the proposed tier with the first condition that matched
+// and how many others did.
+func tierText(p *Packet) string {
+	if p.ProposedTier == nil {
+		return "not proposed"
+	}
+	if len(p.TierConditions) == 0 {
+		return *p.ProposedTier + " — no condition of the tier rule matched"
+	}
+	first := p.TierConditions[0]
+	names := conditionNames[first.ID]
+	out := fmt.Sprintf("%s — %s", *p.ProposedTier, plural(first.Count, names[0], names[1]))
+	if first.ID == NoOpenSpecChange {
+		out = *p.ProposedTier + " — " + names[0]
+	}
+	if more := len(p.TierConditions) - 1; more > 0 {
+		out += fmt.Sprintf(" (and %d more %s)", more, map[bool]string{true: "condition", false: "conditions"}[more == 1])
+	}
+	return out
 }
 
 var reasonNames = map[string][2]string{
@@ -296,5 +335,9 @@ func where(l findings.Location) string {
 // escaped, so that a claim cannot add a row, a heading or a section.
 func text(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
+	// An HTML comment opened in a reviewer's text would hide the rest of
+	// the packet where it is rendered, and could pass for the data block
+	// of a pull request comment.
+	s = strings.ReplaceAll(s, "<!--", "&lt;!--")
 	return strings.ReplaceAll(s, "|", `\|`)
 }

@@ -43,6 +43,11 @@ type Options struct {
 	// PrePushHook asks for the git pre-push hook. It changes how the
 	// owner's own pushes behave, so it is never installed by default.
 	PrePushHook bool
+
+	// CIWorkflow asks for the workflow that calls the platform's packet
+	// workflow on pull requests. Workflow files run with the repository's
+	// secrets, so it is never written by default.
+	CIWorkflow bool
 }
 
 // Action is what happened, or would happen, to one footprint file.
@@ -116,6 +121,13 @@ func Init(o Options) (Report, error) {
 	}
 	if o.PrePushHook {
 		r.Files = append(r.Files, o.prePushHook())
+	}
+	if o.CIWorkflow {
+		wf := o.ciWorkflow()
+		r.Files = append(r.Files, wf)
+		if wf.Action == Created {
+			r.Notes = append(r.Notes, "The workflow needs the Actions secret "+TokenSecret+" in this repository. Create a token with `claude setup-token` and store it with `gh secret set "+TokenSecret+"`. Review "+ciWorkflowFile+" before committing it: it runs on every pull request push.")
+		}
 	}
 
 	if st, err := os.Stat(filepath.Join(top, "openspec")); err == nil && st.IsDir() {
@@ -480,6 +492,52 @@ func (o Options) doneRule() FileReport {
 		return skipped(claudeFile, err)
 	}
 	return FileReport{Path: claudeFile, Action: Updated, Reason: reason}
+}
+
+// TokenSecret is the Actions secret the packet workflow authenticates
+// Claude Code with.
+const TokenSecret = "CLAUDE_CODE_OAUTH_TOKEN"
+
+const ciWorkflowFile = ".github/workflows/sdlc-packet.yml"
+
+// What may be written into the workflow file as a repository and a ref.
+var (
+	repoName = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+	refName  = regexp.MustCompile(`^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$`)
+)
+
+// ciWorkflow writes the workflow that calls the platform's packet
+// workflow at the given ref. An existing file is never replaced, whatever
+// it holds: a workflow is the owner's to edit.
+func (o Options) ciWorkflow() FileReport {
+	switch {
+	case o.MarketplaceRepo == "" || o.Ref == "":
+		return skipped(ciWorkflowFile, errors.New("not written: the workflow calls the platform at a fixed version, so it needs --marketplace-repo <owner/repo> and --ref <tag>"))
+	case !repoName.MatchString(o.MarketplaceRepo):
+		return skipped(ciWorkflowFile, fmt.Errorf("not written: %q is not an owner/repo name", o.MarketplaceRepo))
+	case !refName.MatchString(o.Ref):
+		return skipped(ciWorkflowFile, fmt.Errorf("not written: %q cannot be used as a ref in a workflow file", o.Ref))
+	}
+	full := filepath.Join(o.Repo, filepath.FromSlash(ciWorkflowFile))
+	if _, err := os.Lstat(full); err == nil {
+		return FileReport{Path: ciWorkflowFile, Action: Unchanged, Reason: "already present; left as it is. To call a different version, edit the ref in it by hand"}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return skipped(ciWorkflowFile, err)
+	}
+	tmpl, err := os.ReadFile(filepath.Join(o.TemplateDir, "sdlc-packet.yml"))
+	if err != nil {
+		return skipped(ciWorkflowFile, fmt.Errorf("template: %v", err))
+	}
+	out := strings.ReplaceAll(string(tmpl), "{{REPO}}", o.MarketplaceRepo)
+	out = strings.ReplaceAll(out, "{{REF}}", o.Ref)
+	// What is left in double braces must be a GitHub expression.
+	if strings.Contains(strings.ReplaceAll(out, "${{", ""), "{{") {
+		return skipped(ciWorkflowFile, errors.New("template: the workflow template has a placeholder this version does not fill"))
+	}
+	if err := o.write(ciWorkflowFile, []byte(out)); err != nil {
+		return skipped(ciWorkflowFile, err)
+	}
+	return FileReport{Path: ciWorkflowFile, Action: Created, Reason: fmt.Sprintf("calls %s/.github/workflows/packet.yml@%s on every pull request push", o.MarketplaceRepo, o.Ref)}
 }
 
 // hookMarker is the line that marks a pre-push hook as written by this

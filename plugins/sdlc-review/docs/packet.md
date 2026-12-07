@@ -1,14 +1,22 @@
-# The local review packet
+# The review packet
 
 A packet is the one-screen summary of a review run: what decisions the change makes, whether it does what its spec says, how far it reaches, and what the reviewers found. It is what the owner reads in place of the diff.
 
-This packet is **local and advisory**. It is rendered on the author's machine from a review the author's own session started, so it approves nothing and proposes no tier. The verifier, the tier and the verdict commands belong to the CI packet, which a later version adds.
+There are two kinds, from one pipeline:
+
+- A **local packet** is advisory. It is rendered on the author's machine from a review the author's own session started, with two reviewers by default. It verifies nothing and proposes no tier.
+- A **full packet** runs all four reviewers, has a verifier try to refute each important finding, and proposes a risk tier. It is what CI posts on a pull request ([ci.md](ci.md)); `--full` produces the same packet on your own machine.
+
+Neither approves anything. The verdict commands come in a later version.
 
 - [Getting one](#getting-one)
 - [What a packet says](#what-a-packet-says)
+- [Full packets](#full-packets)
+- [The tier rule](#the-tier-rule)
 - [packet.json](#packetjson)
 - [Rounds](#rounds)
 - [packet render](#packet-render)
+- [packet comment](#packet-comment)
 - [packet check](#packet-check)
 - [The "done" rule](#the-done-rule)
 - [The pre-push hook](#the-pre-push-hook)
@@ -24,7 +32,9 @@ In a Claude Code session, with the change in the working tree:
 
 | Argument | Meaning |
 |---|---|
-| `--full` | Run all four reviewers. Default: the decision detector and the conformance reviewer |
+| `--full` | Make a [full packet](#full-packets): all four reviewers, the verifier, a proposed tier. Default: the decision detector and the conformance reviewer, and a local packet |
+| `--no-fix` | Render the packet for the first round and report. No file is edited and no second round starts |
+| `--run <dir>` | Use a run that `sdlc review prepare` already prepared in that directory. Needs `--no-fix` |
 | `--base <ref>` | Compare against this ref |
 | `--skip-checks` | Do not run the project's build, test and lint commands |
 
@@ -43,7 +53,7 @@ A session asks before it runs the skill the first time. To let it run without as
 { "permissions": { "allow": ["Skill(sdlc-review:packet)"] } }
 ```
 
-Each round starts two model sessions on your subscription, one of them on Opus. On the eval fixtures a one-round packet cost about $0.40 and a two-round packet about $0.95.
+Each round of a local packet starts two model sessions on your subscription, one of them on Opus. A full packet starts four, and a fifth on Opus when there is an important finding to verify. On the eval fixtures a one-round packet cost about $0.40 and a two-round packet about $0.95.
 
 ## What a packet says
 
@@ -104,9 +114,75 @@ Every section is always present. One with nothing to report says "None", and a v
 
 The outcome is `clean` only when there is no important finding, no undeclared decision, no failed reviewer, no failing check and no failed collector. A skipped collector does not make a packet need attention; it is listed under Couldn't verify. The outcome is a summary for the reader. Nothing gates on it.
 
-The packet is computed, not generated. Rendering makes no model call, reads nothing outside the run directory, and gives the same bytes every time. A document that failed validation contributes nothing: its section says the reviewer failed. Text taken from a findings document is put on one line with table pipes escaped, so a claim cannot add a row, a heading or a section.
+The packet is computed, not generated. Rendering makes no model call, reads nothing outside the run directory, and gives the same bytes every time. A document that failed validation contributes nothing: its section says the reviewer failed. Text taken from a findings document is put on one line with table pipes escaped and `<!--` written as `&lt;!--`, so a claim cannot add a row, a heading or a section, or hide what follows it in an HTML comment.
 
-There is no Verdict section. A local packet that invited `/approve` would suggest an authority it does not have.
+There is no Verdict section. The verdict commands do not exist yet, and a packet that invited `/approve` would suggest an authority it does not have.
+
+## Full packets
+
+`/sdlc-review:packet --full` prepares the run with `sdlc review prepare --full`, which records `"full": true` in the manifest. Everything a full packet adds follows from that field; a run without it renders the local packet above, whichever reviewers ran.
+
+After the findings are validated, the skill runs three more steps:
+
+```sh
+sdlc verify prepare --run <dir>     # writes verify/input.json: every important finding from the valid documents
+#   the verifier (an Opus subagent) writes verify/verdicts.json
+sdlc verify validate --run <dir>    # writes verify/report.json; exits 1 unless the verdicts are valid
+```
+
+The verifier reads the code and gives each finding one of two verdicts:
+
+| Verdict | Meaning | In the packet |
+|---|---|---|
+| `refuted` | The verifier cites evidence that the claim is false | `[refuted]`, listed after the other findings with the verifier's reason |
+| `stands` | It found no such evidence, including when it could not decide | `[confirmed]` |
+
+A refutation is checked the way a finding is: it must carry at least one evidence item, and every quote must match the file. One that fails makes the whole verdict document invalid. The verifier is retried once; if its document is still invalid or missing, every finding is `[unverified]`, Couldn't verify says the verifier failed, and the tier is high.
+
+A refuted finding stays in the packet, so you can see what was dismissed and why. It does not count toward the outcome, the tier or the reading guide.
+
+When no reviewer reports an important finding, the verifier does not run and Evidence says `verifier: not needed`.
+
+A full packet differs from a local one in four places:
+
+| Place | Local | Full |
+|---|---|---|
+| Title | `(local, advisory)` | `(full)`, followed by a **Proposed tier** line |
+| Findings | Each `[unverified]` | Each `[confirmed]`, `[refuted]` or `[unverified]` |
+| Evidence | `verifier: not run locally` | `verifier: 2 confirmed, 1 refuted`, `not needed` or `failed` |
+| Couldn't verify | "No finding was verified" | "Decisions declared after the plan was approved are not detected" |
+
+That last note is a standing limit. If a session writes an undeclared decision into `design.md` on the branch, a later review reads it as declared. Detecting that needs a record of when the plan was approved, which does not exist yet.
+
+`packet render` refuses a full run that has important findings and no verification report, and one whose verification report says the working tree changed while the verifier ran.
+
+## The tier rule
+
+A full packet proposes `high`, `medium` or `low`. The tool computes it from the packet's own data; no model is asked. The conditions are checked in this order, the tier is that of the first one that matches, and `low` means none did:
+
+| Order | Condition | Tier | Matches when |
+|---|---|---|---|
+| 1 | `protected-path` | high | The change touches a path the project protects |
+| 2 | `confirmed-finding` | high | An important finding is marked `confirmed` |
+| 3 | `failing-check` | high | Build, test or lint failed |
+| 4 | `incomplete-review` | high | A reviewer failed or did not run, the verifier failed, a collector failed, or the run was prepared with `--skip-checks` |
+| 5 | `undeclared-decision` | medium | A decision is not declared |
+| 6 | `dependency` | medium | A module was added, or a dependency manifest the tool cannot parse changed |
+| 7 | `plan-gap` | medium | A task is deferred, a scenario has no test, or plan drift is reported |
+| 8 | `tests-edited` | medium | A test file was edited since the previous round |
+| 9 | `no-change` | medium | The branch implements no OpenSpec change |
+
+The header gives the tier with the first condition and how many others matched:
+
+```
+**Proposed tier:** high — 2 confirmed findings (and 1 more condition)
+```
+
+`packet.json` records every condition that matched, with its count, under `tierConditions`.
+
+What does not raise the tier: a refuted finding, a scenario whose test is judged weak, a dependency whose version changed, and a collector that was skipped for its own reason (for example a project with no checks configured).
+
+The tier is a proposal. Nothing acts on it yet.
 
 ## packet.json
 
@@ -114,18 +190,20 @@ The same content as data, written beside every `packet.md`. The fields that iden
 
 | Field | Meaning |
 |---|---|
-| `schemaVersion` | `1` |
+| `schemaVersion` | `2`. Version 1 had no `full`, `tierConditions` or `verification` |
+| `full` | Whether this is a full packet |
 | `runId` | The run the packet was rendered from |
 | `round`, `maxRounds` | This review's place in its chain, and `3` |
 | `previousRun` | The run this one was prepared after, or null |
 | `reviewedTree` | The git tree the packet is for. A commit has this packet when its tree is the same. See below |
 | `headCommit`, `branch`, `base`, `change` | What was checked out, what it was compared against, and the OpenSpec change (or null) |
 | `outcome`, `reasons` | `clean` or `needs attention`, and each reason with its count: `important-finding`, `undeclared-decision`, `failed-reviewer`, `failing-check`, `failed-collector` |
-| `proposedTier` | Always null in a local packet |
+| `proposedTier` | `high`, `medium` or `low` in a full packet; null in a local one |
+| `tierConditions` | Each condition of [the tier rule](#the-tier-rule) that matched: `id`, `tier`, `count`. Empty when the tier is low or not proposed |
 
 `reviewedTree` is written on a line of its own, as `"reviewedTree": "<tree>"` with one space after the colon and the full object name. That form is a contract. Installed [pre-push hooks](#the-pre-push-hook) find a packet by that exact text, and a hook is a copy in the project's git directory that does not change when the plugin updates. A test fails if the form changes.
 
-The rest mirrors the sections: `reviewers`, `decisions`, `conformance`, `blastRadius`, `findings` (each with `verified: false`), `nits`, `nitsOmitted`, `evidence`, `readingGuide`, `readingGuideOmitted` and `couldNotVerify`.
+The rest mirrors the sections: `reviewers`, `decisions`, `conformance`, `blastRadius`, `findings` (each with `verification`: `unverified`, `confirmed` or `refuted`; `verifierReason` when the verifier gave a verdict; and `verified`, true exactly when confirmed), `nits`, `nitsOmitted`, `evidence`, `readingGuide`, `readingGuideOmitted` and `couldNotVerify`.
 
 ## Rounds
 
@@ -154,7 +232,17 @@ Adding a test to fix a finding shows up under "tests edited", as it should: the 
 sdlc packet render --run <dir>
 ```
 
-Writes `packet.json` and `packet.md` into the run directory, copies both to `.review/packet.json` and `.review/packet.md`, and prints the Markdown. It exits 1 and writes nothing when the run has not been validated, or when its validation report says the working tree changed during the review. It does render a run in which a reviewer failed, because that is something the owner needs to see.
+Writes `packet.json` and `packet.md` into the run directory, copies both to `.review/packet.json` and `.review/packet.md`, and prints the Markdown. It exits 1 and writes nothing when the run has not been validated, or when its validation report says the working tree changed during the review. For a full run it also exits 1 when there are important findings that have not been verified. It does render a run in which a reviewer or the verifier failed, because that is something the owner needs to see.
+
+## packet comment
+
+```sh
+sdlc packet comment --run <dir> [--plugin-commit <sha>] [--cost <usd>] [--duration-ms <n>]
+sdlc packet comment --failure <step> --head <commit> [--reason <text>]
+sdlc packet comment --nothing-to-review --head <commit>
+```
+
+Prints the body of the pull request comment for a run whose packet is rendered: a marker line, the commit, the packet's Markdown, and a hidden block of data. The other two forms print the comment for a commit that has no packet. [ci.md](ci.md) describes the comment and its data.
 
 ## packet check
 

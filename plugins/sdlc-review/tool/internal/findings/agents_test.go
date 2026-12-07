@@ -10,8 +10,10 @@ import (
 // else checks them: a reviewer given Bash or the Agent tool would still
 // load and run.
 func TestAgentDefinitions(t *testing.T) {
-	models := map[string]string{DecisionDetector: "opus", ConformanceName: "sonnet", "correctness": "sonnet", "security": "sonnet"}
-	for _, name := range Reviewers {
+	// The verifier is not a reviewer, and is held to the same limits: a
+	// verifier that could edit code could make a finding untrue.
+	models := map[string]string{DecisionDetector: "opus", ConformanceName: "sonnet", "correctness": "sonnet", "security": "sonnet", "verifier": "opus"}
+	for _, name := range append(append([]string{}, Reviewers...), "verifier") {
 		data, err := os.ReadFile("../../../agents/" + name + ".md")
 		if err != nil {
 			t.Fatal(err)
@@ -29,7 +31,7 @@ func TestAgentDefinitions(t *testing.T) {
 			t.Errorf("%s: name is %q", name, fm["name"])
 		}
 		if fm["tools"] != "Read, Grep, Glob, Write" {
-			t.Errorf("%s: tools are %q; reviewers read, search and write one file", name, fm["tools"])
+			t.Errorf("%s: tools are %q; reviewers and the verifier read, search and write one file", name, fm["tools"])
 		}
 		if fm["model"] != models[name] {
 			t.Errorf("%s: model is %q, want %q", name, fm["model"], models[name])

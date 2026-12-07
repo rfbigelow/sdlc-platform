@@ -18,10 +18,11 @@ import (
 	"sdlc/internal/findings"
 	"sdlc/internal/gitx"
 	"sdlc/internal/review"
+	"sdlc/internal/verify"
 )
 
 // SchemaVersion is the packet.json version this tool writes.
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 // Files a packet is written to, in the run directory and in .review/.
 const (
@@ -48,11 +49,14 @@ const NotComputed = "not computed"
 
 // Packet is the content of a review packet, as data.
 type Packet struct {
-	SchemaVersion int     `json:"schemaVersion"`
-	RunID         string  `json:"runId"`
-	Round         int     `json:"round"`
-	MaxRounds     int     `json:"maxRounds"`
-	PreviousRun   *string `json:"previousRun"`
+	SchemaVersion int    `json:"schemaVersion"`
+	RunID         string `json:"runId"`
+	Round         int    `json:"round"`
+	MaxRounds     int    `json:"maxRounds"`
+	// Full marks the packet of a full run: its important findings carry
+	// the verifier's verdict and it proposes a tier.
+	Full        bool    `json:"full"`
+	PreviousRun *string `json:"previousRun"`
 	// ReviewedTree is the git tree the packet was rendered for. A commit
 	// has this packet when its tree is the same.
 	//
@@ -71,9 +75,13 @@ type Packet struct {
 
 	Outcome string   `json:"outcome"`
 	Reasons []Reason `json:"reasons"`
-	// ProposedTier is always null in a local packet.
-	ProposedTier *string       `json:"proposedTier"`
-	Reviewers    []ReviewerRun `json:"reviewers"`
+	// ProposedTier is high, medium or low in a full packet, and null in
+	// any other.
+	ProposedTier *string `json:"proposedTier"`
+	// TierConditions is every condition of the tier rule that matched, in
+	// the rule's order. It is empty when the tier is low or not proposed.
+	TierConditions []TierCondition `json:"tierConditions"`
+	Reviewers      []ReviewerRun   `json:"reviewers"`
 
 	Decisions   Decisions   `json:"decisions"`
 	Conformance Conformance `json:"conformance"`
@@ -207,9 +215,21 @@ type Finding struct {
 	Category string            `json:"category"`
 	Claim    string            `json:"claim"`
 	Location findings.Location `json:"location"`
-	// Verified is always false in a local packet: the verifier runs in CI.
+	// Verified is true exactly when Verification is "confirmed".
 	Verified bool `json:"verified"`
+	// Verification is unverified, confirmed or refuted. It is always
+	// unverified in a packet that is not full.
+	Verification string `json:"verification"`
+	// VerifierReason is the verifier's reason, when it gave a verdict.
+	VerifierReason string `json:"verifierReason,omitempty"`
 }
+
+// Verification marks.
+const (
+	Unverified = "unverified"
+	Confirmed  = "confirmed"
+	Refuted    = "refuted"
+)
 
 // Evidence is what was run, as opposed to what was read.
 type Evidence struct {
@@ -253,6 +273,7 @@ const MaxGuide = 3
 var (
 	ErrNotValidated = errors.New("the run has not been validated; run \"sdlc findings validate --run <dir>\" first")
 	ErrTreeChanged  = errors.New("the working tree changed during the review, so the findings describe code that is no longer there; prepare a new run")
+	ErrNotVerified  = errors.New("the run is full and its important findings have not been verified; run \"sdlc verify prepare --run <dir>\", the verifier, and \"sdlc verify validate --run <dir>\" first")
 	ErrNoTree       = errors.New("the run records no reviewed tree (it was prepared by an older version); prepare a new run")
 )
 
@@ -328,10 +349,14 @@ func Build(runDir string) (*Packet, error) {
 	p := &Packet{
 		SchemaVersion: SchemaVersion, RunID: m.RunID, Round: m.RoundOf(), MaxRounds: review.MaxRounds,
 		PreviousRun: m.PreviousRun, ReviewedTree: m.ReviewedTree, HeadCommit: m.Range.HeadCommit, Branch: m.Branch,
-		Base:     Base{Ref: m.Range.BaseRef, Commit: m.Range.Base, MergeBase: m.Range.MergeBase},
-		Reasons:  []Reason{},
+		Base:    Base{Ref: m.Range.BaseRef, Commit: m.Range.Base, MergeBase: m.Range.MergeBase},
+		Reasons: []Reason{}, TierConditions: []TierCondition{},
 		Findings: []Finding{}, ReadingGuide: []Guide{},
 		CouldNotVerify: []string{"No finding was verified; the verifier runs in CI."},
+		Full:           m.Full,
+	}
+	if p.Full {
+		p.CouldNotVerify = []string{"Decisions declared after the plan was approved are not detected: a decision written into the change's documents on this branch is reported as declared."}
 	}
 	if ch := m.OpenSpec.Change; ch != nil {
 		dir := ch.Dir
@@ -391,7 +416,19 @@ func Build(runDir string) (*Packet, error) {
 				p.Nits++
 				continue
 			}
-			p.Findings = append(p.Findings, Finding{Reviewer: r.Name, ID: f.ID, Category: f.Category, Claim: f.Claim, Location: f.Location})
+			p.Findings = append(p.Findings, Finding{Reviewer: r.Name, ID: f.ID, Category: f.Category, Claim: f.Claim, Location: f.Location, Verification: Unverified})
+		}
+	}
+	verifierFailed := false
+	if p.Full {
+		if verifierFailed, err = applyVerdicts(p, runDir); err != nil {
+			return nil, err
+		}
+	}
+	standing := 0
+	for _, f := range p.Findings {
+		if f.Verification != Refuted {
+			standing++
 		}
 	}
 
@@ -407,6 +444,9 @@ func Build(runDir string) (*Packet, error) {
 	p.BlastRadius = blastRadius(facts)
 	failingChecks := 0
 	p.Evidence, failingChecks = evidence(m, facts)
+	if p.Full {
+		p.Evidence.Verifier = verifierText(p, verifierFailed)
+	}
 
 	failedCollectors := 0
 	for _, name := range collect.Names {
@@ -431,7 +471,7 @@ func Build(runDir string) (*Packet, error) {
 	}
 
 	for _, r := range []Reason{
-		{ImportantFinding, len(p.Findings)}, {UndeclaredDecision, undeclared}, {FailedReviewer, failed},
+		{ImportantFinding, standing}, {UndeclaredDecision, undeclared}, {FailedReviewer, failed},
 		{FailingCheck, failingChecks}, {FailedCollector, failedCollectors},
 	} {
 		if r.Count > 0 {
@@ -443,7 +483,83 @@ func Build(runDir string) (*Packet, error) {
 		p.Outcome = NeedsAttention
 	}
 	p.ReadingGuide, p.ReadingGuideOmitted = guide(p)
+	if p.Full {
+		incomplete := failed + len(notRun) + failedCollectors
+		if verifierFailed {
+			incomplete++
+		}
+		if m.ChecksSkipped {
+			incomplete++
+		}
+		tier, matched := proposeTier(p, incomplete)
+		p.ProposedTier, p.TierConditions = &tier, matched
+	}
 	return p, nil
+}
+
+// applyVerdicts marks each finding of a full packet with the verifier's
+// verdict and moves refuted findings after the others. It reports whether
+// the verifier failed, in which case every finding stays unverified.
+func applyVerdicts(p *Packet, runDir string) (failed bool, err error) {
+	rep, err := verify.Load(runDir)
+	if err != nil {
+		return false, err
+	}
+	if rep == nil {
+		// With no important finding there was nothing to verify.
+		if len(p.Findings) == 0 {
+			return false, nil
+		}
+		return false, ErrNotVerified
+	}
+	if !rep.Unchanged {
+		return false, ErrTreeChanged
+	}
+	if rep.Result != verify.Valid {
+		p.CouldNotVerify = append(p.CouldNotVerify, fmt.Sprintf("The verifier failed (its verdict document is %s); no finding was verified.", rep.Result))
+		return true, nil
+	}
+	by := map[[2]string]verify.Verdict{}
+	for _, v := range rep.Verdicts {
+		by[[2]string{v.Reviewer, v.ID}] = v
+	}
+	var standing, refuted []Finding
+	for _, f := range p.Findings {
+		v, ok := by[[2]string{f.Reviewer, f.ID}]
+		if !ok {
+			// The report is for other findings than the run now holds.
+			return false, ErrNotVerified
+		}
+		f.VerifierReason = v.Reason
+		if v.Verdict == verify.Refuted {
+			f.Verification = Refuted
+			refuted = append(refuted, f)
+			continue
+		}
+		f.Verification, f.Verified = Confirmed, true
+		standing = append(standing, f)
+	}
+	p.Findings = append(append([]Finding{}, standing...), refuted...)
+	return false, nil
+}
+
+func verifierText(p *Packet, failed bool) string {
+	if failed {
+		return "failed"
+	}
+	if len(p.Findings) == 0 {
+		return "not needed"
+	}
+	confirmed, refuted := 0, 0
+	for _, f := range p.Findings {
+		switch f.Verification {
+		case Confirmed:
+			confirmed++
+		case Refuted:
+			refuted++
+		}
+	}
+	return fmt.Sprintf("%d confirmed, %d refuted", confirmed, refuted)
 }
 
 func sentence(s string) string {
@@ -609,7 +725,7 @@ func evidence(m *review.Manifest, f factsFile) (Evidence, int) {
 
 // guide derives the reading guide by a fixed rule: undeclared decisions
 // that are costly or impossible to reverse, then the other undeclared
-// decisions, then important findings, three at most. It ranks nothing by
+// decisions, then important findings that are not refuted, three at most. It ranks nothing by
 // judgment; omitted is how many candidates did not fit.
 func guide(p *Packet) (entries []Guide, omitted int) {
 	all := []Guide{}
@@ -630,6 +746,9 @@ func guide(p *Packet) (entries []Guide, omitted int) {
 		}
 	}
 	for _, f := range p.Findings {
+		if f.Verification == Refuted {
+			continue
+		}
 		all = append(all, Guide{f.Location, "important finding (" + f.Reviewer + ")"})
 	}
 	if len(all) > MaxGuide {

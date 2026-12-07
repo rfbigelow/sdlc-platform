@@ -1,0 +1,345 @@
+# Review packet for a pull request.
+#
+# A project calls this workflow from its own workflow on pull request
+# events (see plugins/sdlc-review/templates/sdlc-packet.yml, which
+# `sdlc init --ci-workflow` writes). It reviews the pull request's head
+# commit against its base with all four reviewers, has the verifier try to
+# refute each important finding, and posts the packet, with a proposed
+# tier, as one comment that is replaced on every push.
+#
+# The job succeeds when a packet was posted, whatever the packet says. It
+# fails, and says so in the comment, when no packet could be produced.
+#
+# Documentation: plugins/sdlc-review/docs/ci.md
+name: Review packet
+
+on:
+  workflow_call:
+    inputs:
+      platform-ref:
+        description: >-
+          The ref of the platform repository to run the plugin from. Give
+          the same ref as in the `uses:` line that calls this workflow: a
+          called workflow cannot see which ref it was called at.
+        type: string
+        required: true
+      platform-repository:
+        description: The platform repository, as owner/repo.
+        type: string
+        default: rfbigelow/sdlc-platform
+      max-budget-usd:
+        description: The most the review session may spend, in US dollars at list prices.
+        type: string
+        default: "10"
+      timeout-minutes:
+        description: The longest the review session may run. At most 100.
+        type: number
+        default: 45
+      setup:
+        description: >-
+          A shell script run in the project before the review, for what its
+          build, test and lint commands need (for example `make deps`). It
+          runs without the Claude token.
+        type: string
+        default: ""
+      go-version:
+        description: >-
+          The Go version to install, as actions/setup-go reads it. The
+          plugin's tool needs 1.24 or later.
+        type: string
+        default: stable
+      claude-code-version:
+        description: The version of Claude Code to install.
+        type: string
+        default: "2.1.337"
+      openspec-version:
+        description: The version of the OpenSpec CLI to install.
+        type: string
+        default: "2.1.1"
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        description: A Claude subscription token from `claude setup-token`.
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  packet:
+    name: Review packet
+    # Pull requests from forks are not reviewed: they get no secret, and
+    # their code would run on this repository's runner.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    # The review step has the caller's limit. This one only stops a job
+    # that hangs outside it, and has to be the larger of the two for a
+    # timed-out review to be reported on the pull request.
+    timeout-minutes: 120
+    concurrency:
+      group: sdlc-review-packet-${{ github.repository }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    env:
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      SDLC: ${{ github.workspace }}/platform/plugins/sdlc-review/scripts/sdlc
+      POST: ${{ github.workspace }}/platform/plugins/sdlc-review/scripts/post-comment
+    steps:
+      # The runner context cannot be read in the job's env, so the path of
+      # the file that carries a failure's reason between steps is set here.
+      - name: Name the reason file
+        run: echo "REASON_FILE=$RUNNER_TEMP/sdlc-reason.txt" >> "$GITHUB_ENV"
+
+      - name: Check out the pull request head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          path: project
+          persist-credentials: false
+
+      # The checkout above is of a commit, so HEAD is detached. The tool
+      # finds the OpenSpec change a branch implements from the branch's
+      # name; without one, every packet would say it implements none.
+      - name: Name the branch
+        working-directory: project
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: git checkout -q -B "$HEAD_REF" "$HEAD_SHA"
+
+      # Beside the project, not inside it, so that nothing the project's
+      # commands write can reach the plugin through the working tree.
+      - name: Check out the review platform
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.platform-repository }}
+          ref: ${{ inputs.platform-ref }}
+          path: platform
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ inputs.go-version }}
+          cache: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Claude Code and the OpenSpec CLI
+        env:
+          CLAUDE_CODE_VERSION: ${{ inputs.claude-code-version }}
+          OPENSPEC_VERSION: ${{ inputs.openspec-version }}
+        run: |
+          npm install --global --no-fund --no-audit \
+            "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION" \
+            "@fission-ai/openspec@$OPENSPEC_VERSION"
+          claude --version
+          openspec --version
+
+      - name: Project setup
+        if: inputs.setup != ''
+        working-directory: project
+        env:
+          SETUP: ${{ inputs.setup }}
+        run: bash -euo pipefail -c "$SETUP"
+
+      # Runs the project's build, test and lint commands. No secret is in
+      # this step's environment.
+      - name: Prepare the review
+        id: prepare
+        working-directory: project
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          REVIEW_TIMEOUT: ${{ inputs.timeout-minutes }}
+        run: |
+          # The job's own limit is fixed. A review allowed to run past it
+          # would be killed with the job, and nothing would say so on the
+          # pull request.
+          if [ "$REVIEW_TIMEOUT" -gt 100 ]; then
+            echo "The timeout-minutes input is $REVIEW_TIMEOUT; the most it can be is 100." > "$REASON_FILE"
+            exit 1
+          fi
+          set +e
+          "$SDLC" review prepare --full --base "origin/$BASE_REF" > "$RUNNER_TEMP/manifest.json" 2> "$RUNNER_TEMP/prepare.err"
+          code=$?
+          set -e
+          cat "$RUNNER_TEMP/prepare.err" >&2
+          if [ "$code" -ne 0 ]; then
+            if grep -q 'nothing to review' "$RUNNER_TEMP/prepare.err"; then
+              echo "nothing=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            tail -n 1 "$RUNNER_TEMP/prepare.err" > "$REASON_FILE"
+            exit 1
+          fi
+          run_dir=$(jq -r .runDir "$RUNNER_TEMP/manifest.json")
+          echo "run-dir=$run_dir" >> "$GITHUB_OUTPUT"
+          echo "run-id=$(jq -r .runId "$RUNNER_TEMP/manifest.json")" >> "$GITHUB_OUTPUT"
+          jq '{runId, round, full, reviewers: [.reviewers[].name], notes}' "$RUNNER_TEMP/manifest.json"
+          # What the tool prepared is fixed from here on. The review session
+          # adds documents to the run; it must not change these files.
+          (cd "$run_dir" && find . -type f -print0 | sort -z | xargs -0 sha256sum) > "$RUNNER_TEMP/bundle.sha256"
+
+      - name: Say that there is nothing to review
+        if: steps.prepare.outputs.nothing == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SDLC_REPO: ${{ github.repository }}
+          SDLC_PR: ${{ github.event.pull_request.number }}
+        run: |
+          "$SDLC" packet comment --nothing-to-review --head "$HEAD_SHA" \
+            --plugin-commit "$(git -C platform rev-parse HEAD)" > "$RUNNER_TEMP/body.md"
+          "$POST" "$RUNNER_TEMP/body.md"
+
+      # The only step that holds the Claude token. The session loads no
+      # settings, hooks or instructions from the project, and its only
+      # permissions are the packet skill's: run the sdlc tool, start
+      # reviewers, write under .review/.
+      - name: Review
+        id: review
+        if: steps.prepare.outputs.nothing != 'true'
+        working-directory: project
+        timeout-minutes: ${{ inputs.timeout-minutes }}
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          RUN_DIR: ${{ steps.prepare.outputs.run-dir }}
+          BUDGET: ${{ inputs.max-budget-usd }}
+          PLUGIN: ${{ github.workspace }}/platform/plugins/sdlc-review
+        run: |
+          echo "The review session did not finish within its time limit." > "$REASON_FILE"
+          set +e
+          claude -p "/sdlc-review:packet --run $RUN_DIR --no-fix" \
+            --plugin-dir "$PLUGIN" --setting-sources user --model sonnet \
+            --output-format json --max-budget-usd "$BUDGET" \
+            > "$RUNNER_TEMP/claude.json" 2> "$RUNNER_TEMP/claude.err"
+          code=$?
+          set -e
+          tail -c 4000 "$RUNNER_TEMP/claude.err" >&2
+          jq '{is_error, subtype, num_turns, duration_ms, total_cost_usd, modelUsage, permission_denials, result}' "$RUNNER_TEMP/claude.json" || true
+          subtype=$(jq -r '.subtype // "no result"' "$RUNNER_TEMP/claude.json" 2>/dev/null || echo "no result")
+          is_error=$(jq -r '.is_error' "$RUNNER_TEMP/claude.json" 2>/dev/null || echo true)
+          echo "cost=$(jq -r '.total_cost_usd // empty' "$RUNNER_TEMP/claude.json" 2>/dev/null || true)" >> "$GITHUB_OUTPUT"
+          echo "duration-ms=$(jq -r '.duration_ms // empty' "$RUNNER_TEMP/claude.json" 2>/dev/null || true)" >> "$GITHUB_OUTPUT"
+          case "$subtype" in
+            *budget*)
+              echo "The review session reached its spending limit of \$$BUDGET." > "$REASON_FILE"
+              exit 1
+              ;;
+          esac
+          if [ "$code" -ne 0 ] || [ "$is_error" != "false" ]; then
+            echo "Claude Code ended with an error (exit $code, $subtype)." > "$REASON_FILE"
+            exit 1
+          fi
+          if [ ! -s "$RUN_DIR/packet.json" ] || [ ! -s "$RUN_DIR/packet.md" ]; then
+            echo "The review session ended without rendering a packet." > "$REASON_FILE"
+            exit 1
+          fi
+          rm -f "$REASON_FILE"
+
+      - name: Check that the project is unchanged
+        id: unchanged
+        if: steps.prepare.outputs.nothing != 'true'
+        working-directory: project
+        run: |
+          changes=$(git status --porcelain -- . ':(exclude).review')
+          if [ -n "$changes" ] || [ "$(git rev-parse HEAD)" != "$HEAD_SHA" ]; then
+            echo "$changes"
+            echo "Project files changed during the review, so the packet does not describe the commit." > "$REASON_FILE"
+            exit 1
+          fi
+          # The steps after this one run the tool from the platform checkout
+          # with a token that can write to the pull request. The session
+          # must not have changed what they run.
+          platform="$GITHUB_WORKSPACE/platform"
+          changes=$(git -C "$platform" status --porcelain --ignored)
+          if [ -n "$changes" ]; then
+            echo "$changes"
+            git -C "$platform" reset -q --hard
+            git -C "$platform" clean -q -fdx
+            echo "Files in the platform checkout changed during the review." > "$REASON_FILE"
+            exit 1
+          fi
+
+      # The review session can write under .review/, so the packet it left
+      # there is not what gets posted. The tool validates the documents and
+      # renders the packet again here, in a step no model runs in.
+      - name: Render the packet from the documents
+        id: render
+        if: steps.prepare.outputs.nothing != 'true'
+        working-directory: project
+        env:
+          RUN_DIR: ${{ steps.prepare.outputs.run-dir }}
+        run: |
+          if ! (cd "$RUN_DIR" && sha256sum --check --quiet "$RUNNER_TEMP/bundle.sha256"); then
+            echo "Files of the prepared review run changed during the review." > "$REASON_FILE"
+            exit 1
+          fi
+          # A reviewer or a verifier whose document is invalid makes these
+          # exit 1. The packet shows that; it is not a reason to stop.
+          "$SDLC" findings validate --run "$RUN_DIR" > /dev/null || true
+          if [ -f "$RUN_DIR/verify/input.json" ]; then
+            "$SDLC" verify validate --run "$RUN_DIR" > /dev/null || true
+          fi
+          if ! "$SDLC" packet render --run "$RUN_DIR" > /dev/null 2> "$RUNNER_TEMP/render.err"; then
+            cat "$RUNNER_TEMP/render.err" >&2
+            tail -n 1 "$RUNNER_TEMP/render.err" > "$REASON_FILE"
+            exit 1
+          fi
+
+      - name: Post the packet
+        id: post
+        if: steps.prepare.outputs.nothing != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SDLC_REPO: ${{ github.repository }}
+          SDLC_PR: ${{ github.event.pull_request.number }}
+          RUN_DIR: ${{ steps.prepare.outputs.run-dir }}
+          COST: ${{ steps.review.outputs.cost }}
+          DURATION_MS: ${{ steps.review.outputs.duration-ms }}
+        run: |
+          "$SDLC" packet comment --run "$RUN_DIR" \
+            --plugin-commit "$(git -C platform rev-parse HEAD)" \
+            --cost "$COST" --duration-ms "$DURATION_MS" > "$RUNNER_TEMP/body.md"
+          "$POST" "$RUNNER_TEMP/body.md"
+          cat "$RUN_DIR/packet.md" >> "$GITHUB_STEP_SUMMARY"
+
+      # A later push replaces the comment; the run stays readable here.
+      - name: Keep the run
+        if: always() && steps.prepare.outputs.run-dir != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdlc-review-run-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
+          path: ${{ steps.prepare.outputs.run-dir }}
+          include-hidden-files: true
+          if-no-files-found: warn
+
+      # Not reached when the run is cancelled by a newer push. Not run when
+      # the packet was posted and a later step failed (keeping the run):
+      # the comment is right, and the job still fails.
+      - name: Say that no packet was produced
+        if: failure() && steps.post.outcome != 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SDLC_REPO: ${{ github.repository }}
+          SDLC_PR: ${{ github.event.pull_request.number }}
+          PREPARE: ${{ steps.prepare.outcome }}
+          REVIEW: ${{ steps.review.outcome }}
+          UNCHANGED: ${{ steps.unchanged.outcome }}
+          RENDER: ${{ steps.render.outcome }}
+          POSTED: ${{ steps.post.outcome }}
+        run: |
+          step="setting up the runner"
+          if [ "$PREPARE" = failure ]; then step="preparing the review"; fi
+          if [ "$REVIEW" = failure ]; then step="the review session"; fi
+          if [ "$UNCHANGED" = failure ]; then step="checking that the project is unchanged"; fi
+          if [ "$RENDER" = failure ]; then step="rendering the packet"; fi
+          if [ "$POSTED" = failure ]; then step="posting the packet"; fi
+          reason=""
+          if [ -s "$REASON_FILE" ]; then reason=$(cat "$REASON_FILE"); fi
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if ! "$SDLC" packet comment --failure "$step" --head "$HEAD_SHA" --reason "$reason See $url" > "$RUNNER_TEMP/failure.md"; then
+            # The tool itself is what failed; say so without it.
+            printf '%s\n**No review packet for commit `%s`.**\n\nThe step that failed: %s. See %s\n' \
+              '<!-- sdlc-review:packet -->' "$HEAD_SHA" "$step" "$url" > "$RUNNER_TEMP/failure.md"
+          fi
+          "$POST" "$RUNNER_TEMP/failure.md"

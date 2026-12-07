@@ -131,6 +131,15 @@ func (v *validator) location(where, id string, l Location) {
 	}
 }
 
+// CheckEvidence checks a list of evidence items against the context, with
+// the same checks a findings document's evidence gets. where names the
+// list in the caller's document and id the entry it belongs to.
+func CheckEvidence(where, id string, items []Evidence, ctx Context) []Issue {
+	v := &validator{ctx: ctx}
+	v.evidence(where, id, items)
+	return v.issues
+}
+
 // evidence checks a list of evidence items and returns how many of them
 // are valid "spec" items inside the change directory.
 func (v *validator) evidence(where, id string, items []Evidence) (changeSpec int) {

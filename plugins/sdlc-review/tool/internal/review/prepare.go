@@ -21,12 +21,19 @@ import (
 // ErrNothingToReview means the working tree does not differ from the base.
 var ErrNothingToReview = errors.New("nothing to review: the working tree has no differences from the base")
 
+// ErrFullWithReviewers means a full run was asked for with a reviewer
+// list; a full run always has every core reviewer.
+var ErrFullWithReviewers = errors.New("--full runs every reviewer and cannot be combined with --reviewers")
+
 // PrepareOptions are the inputs to Prepare.
 type PrepareOptions struct {
 	Repo       string   // repository root
 	PluginRoot string   // where the reference documents are copied from
 	Base       string   // "" means the default branch
 	Reviewers  []string // empty means all
+	// Full prepares a full run: all reviewers, and a packet that is
+	// verified and carries a tier. It excludes Reviewers.
+	Full       bool
 	SkipChecks bool
 	// After is the directory of the run this one is a re-review of, or ""
 	// for a first review.
@@ -40,6 +47,9 @@ type PrepareOptions struct {
 func Prepare(o PrepareOptions) (*Manifest, error) {
 	// The earlier run is checked before anything is written, so a refused
 	// round leaves no run directory behind.
+	if o.Full && len(o.Reviewers) > 0 {
+		return nil, ErrFullWithReviewers
+	}
 	prev, err := previous(o)
 	if err != nil {
 		return nil, err
@@ -118,6 +128,7 @@ func Prepare(o PrepareOptions) (*Manifest, error) {
 		OpenSpec: OpenSpec{LivingSpecs: []string{}},
 		Notes:    []string{},
 		Round:    1,
+		Full:     o.Full,
 	}
 	if prev != nil {
 		m.Round, m.PreviousRun = prev.RoundOf()+1, &prev.RunID

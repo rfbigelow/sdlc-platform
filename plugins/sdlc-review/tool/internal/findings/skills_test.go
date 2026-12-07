@@ -98,3 +98,58 @@ func TestPacketSkillLimitsRestartsAfterAChangedTree(t *testing.T) {
 		}
 	}
 }
+
+// What --no-fix, --run and a full run ask of a session is instruction:
+// the tool cannot see whether the session edited a file or which task
+// message it gave the verifier. This checks that the instructions are
+// there, not that a session obeys them.
+func TestPacketSkillDescribesFullRunsAndRenderingWithoutFixing(t *testing.T) {
+	if hint := skillFrontmatter(t, "packet")["argument-hint"]; hint != `"[--full] [--no-fix] [--run <dir>] [--base <ref>] [--skip-checks]"` {
+		t.Errorf("argument-hint is %s", hint)
+	}
+	body := skillBody(t, "packet")
+	for _, want := range []string{
+		// --full prepares a full run.
+		"sdlc review prepare --full [--base <ref>] [--skip-checks] [--after <runId>]",
+		// --run uses the prepared run and needs --no-fix.
+		"sdlc review show --run <dir>",
+		"`--run` must come with `--no-fix`",
+		"report that the two must be given together and stop, reviewing nothing",
+		// --no-fix changes nothing and runs one round.
+		"With `--no-fix`, edit no project file at all, at any point.",
+		"With `--no-fix`, skip this step: go to step 6 whatever the packet lists.",
+		// The verify steps, the verifier's exact task and its one retry.
+		"sdlc verify prepare --run <runDir>",
+		"When `verifierNeeded` is `false` there is no important finding: go to step 4 without starting the verifier.",
+		"agent type: `sdlc-review:verifier`",
+		"task message, exactly: `Verify the findings at <input>.`",
+		"sdlc verify validate --run <runDir>",
+		"start the verifier one more time",
+		"Do not retry a second time; if the verifier still fails",
+		"Never write or correct a verdict yourself",
+		// A refuted finding is not fixed.
+		"a finding marked `[refuted]` is not one to fix",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the packet skill does not say %q", want)
+		}
+	}
+}
+
+// A subagent's write is allowed by an Edit rule, never by a Write rule
+// alone (measured on a CI runner; see the add-ci-packet design). A skill
+// that grants Write(<path>) without Edit(<path>) would work for no one.
+func TestEveryWritePathRuleHasItsEditRule(t *testing.T) {
+	for _, name := range []string{"init-project", "review", "packet"} {
+		tools := skillFrontmatter(t, name)["allowed-tools"]
+		granted := map[string]bool{}
+		for _, tool := range strings.Split(tools, ", ") {
+			granted[tool] = true
+		}
+		for tool := range granted {
+			if path, ok := strings.CutPrefix(tool, "Write("); ok && !granted["Edit("+path] {
+				t.Errorf("%s: grants %s without Edit(%s", name, tool, path)
+			}
+		}
+	}
+}

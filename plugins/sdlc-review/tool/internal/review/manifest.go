@@ -68,6 +68,10 @@ type Manifest struct {
 	// ReviewedTree is the git tree of the working tree as it was reviewed:
 	// the tree a commit of everything in it would have.
 	ReviewedTree string `json:"reviewedTree"`
+	// Full marks a run whose packet verifies its important findings and
+	// proposes a tier. A manifest written before the field existed reads
+	// as not full.
+	Full bool `json:"full"`
 }
 
 // MaxRounds is the most reviews one change gets through --after: the
