@@ -97,6 +97,15 @@ jobs:
           path: project
           persist-credentials: false
 
+      # The checkout above is of a commit, so HEAD is detached. The tool
+      # finds the OpenSpec change a branch implements from the branch's
+      # name; without one, every packet would say it implements none.
+      - name: Name the branch
+        working-directory: project
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: git checkout -q -B "$HEAD_REF" "$HEAD_SHA"
+
       # Beside the project, not inside it, so that nothing the project's
       # commands write can reach the plugin through the working tree.
       - name: Check out the review platform

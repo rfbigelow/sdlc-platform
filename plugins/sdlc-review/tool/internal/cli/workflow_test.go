@@ -344,3 +344,19 @@ func TestPacketWorkflowJobEnvReadsOnlyAllowedContexts(t *testing.T) {
 		t.Error("no step sets REASON_FILE")
 	}
 }
+
+// A checkout by commit leaves HEAD detached, and the tool finds the
+// OpenSpec change from the branch name.
+func TestPacketWorkflowChecksOutTheBranchByName(t *testing.T) {
+	wf := workflowText(t)
+	name := step(t, wf, "Name the branch")
+	if !strings.Contains(name, "HEAD_REF: ${{ github.head_ref }}") || !strings.Contains(name, `git checkout -q -B "$HEAD_REF" "$HEAD_SHA"`) {
+		t.Error("the step does not put the head commit on a branch with the pull request's branch name")
+	}
+	if strings.Contains(name, "run: git checkout -q -B ${{") {
+		t.Error("the branch name is written into the script instead of passed through the environment")
+	}
+	if strings.Index(wf, "- name: Name the branch") > strings.Index(wf, "- name: Prepare the review") {
+		t.Error("the branch is named after the review is prepared")
+	}
+}
